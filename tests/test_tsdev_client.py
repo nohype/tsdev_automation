@@ -4344,6 +4344,32 @@ class TestServeBatchRouting:
         assert results[1].success is False
         assert results[1].error.code == "compile_error"
 
+    def test_batch_serve_invalid_utf8_file_collected_not_raised(self, tmp_path):
+        """A non-UTF-8 source FILE in a serve batch is a per-item exit-3
+        failure in position -- never dispatched, never aborting the batch
+        (the strict-decode contract; regression for the pre-fix gap where
+        _read_source raising SourceFileError abandoned all remaining items)."""
+        bad = tmp_path / "bad.el"
+        bad.write_bytes(b'{ author\xb4s x }\r\n')
+        fake_broker = _serve_batch_broker([
+            {"op": "insert", "type": "strategy", "name": "good", "success": True, "exit_code": 0, "prog_id": 1},
+        ])
+        c = _serve_client(tmp_path, fake_broker)
+        results = c.batch_insert([
+            BatchItem(type="strategy", name="bad", source=str(bad)),
+            BatchItem(type="strategy", name="good", source="// ok"),
+        ])
+        assert len(results) == 2
+        assert results[0].name == "bad"
+        assert results[0].success is False
+        assert results[0].exit_code == 3
+        assert results[0].error.code == "source_file_error"
+        assert "not valid UTF-8" in results[0].error.message
+        assert results[1].name == "good"
+        assert results[1].success is True
+        # The broker was only called for the good item -- never for bad.
+        assert fake_broker.call.call_count == 1
+
     def test_batch_serve_validates_type_upfront(self, tmp_path):
         """Unknown type raises ValueError before any broker call."""
         fake_broker = MagicMock()
@@ -5600,13 +5626,14 @@ class TestServeBatchDirRouting:
             {"op": "insert", "type": "strategy", "name": "good", "success": True, "exit_code": 0, "prog_id": 1},
         ])
         c = _serve_client(tmp_path, fake_broker)
-        # Make read_text raise OSError only for bad.el.
-        real_read_text = Path.read_text
-        def fake_read_text(self, *args, **kwargs):
+        # Make read_bytes raise OSError only for bad.el (the production
+        # loop reads bytes + strict-decodes, with no newline translation).
+        real_read_bytes = Path.read_bytes
+        def fake_read_bytes(self, *args, **kwargs):
             if self.name == "bad.el":
                 raise OSError("permission denied")
-            return real_read_text(self, *args, **kwargs)
-        monkeypatch.setattr(Path, "read_text", fake_read_text)
+            return real_read_bytes(self, *args, **kwargs)
+        monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
         results = c.batch_insert_dir("strategy", str(d))
         assert len(results) == 2
         # bad.el comes before good.el alphabetically.
@@ -5621,6 +5648,64 @@ class TestServeBatchDirRouting:
         assert fake_broker.call.call_count == 1
         req = fake_broker.call.call_args[0][0]
         _assert_batch_request(req, "insert", "strategy", "good", 2, 2, "// good source")
+
+    def test_batch_dir_serve_invalid_utf8_collected(self, tmp_path):
+        """A non-UTF-8 source file is a per-item exit-3 failure in position,
+        never dispatched -- the strict-decode contract (src/source_codec.h).
+        The pre-fix errors="replace" silently mangled bytes into U+FFFD."""
+        d = tmp_path / "utf8_err_dir"
+        d.mkdir()
+        good = d / "good.el"
+        good.write_text("// good source")
+        bad = d / "bad.el"
+        # Legacy Windows-1252 acute accent: single byte 0xB4 is invalid UTF-8.
+        bad.write_bytes(b'{ author\xb4s x }\r\n')
+        fake_broker = _serve_batch_broker([
+            {"op": "insert", "type": "strategy", "name": "good", "success": True, "exit_code": 0, "prog_id": 1},
+        ])
+        c = _serve_client(tmp_path, fake_broker)
+        results = c.batch_insert_dir("strategy", str(d))
+        assert len(results) == 2
+        # bad.el sorts before good.el alphabetically.
+        assert results[0].name == "bad"
+        assert results[0].success is False
+        assert results[0].exit_code == 3
+        assert results[0].error is not None
+        assert results[0].error.code == "source_file_error"
+        assert "not valid UTF-8" in results[0].error.message
+        assert "offset 8" in results[0].error.message
+        assert results[1].name == "good"
+        assert results[1].success is True
+        # The broker was only called for the good file -- never for bad.
+        assert fake_broker.call.call_count == 1
+
+    def test_batch_dir_serve_valid_nonascii_utf8_passes_through(self, tmp_path):
+        """Valid non-ASCII UTF-8 (the incident file's C2 B4) decodes strictly
+        and is transmitted to the broker as the correct Unicode text."""
+        d = tmp_path / "utf8_ok_dir"
+        d.mkdir()
+        (d / "ok.el").write_bytes(b'{ author\xc2\xb4s x }\r\n')
+        fake_broker = _serve_batch_broker([
+            {"op": "insert", "type": "strategy", "name": "ok", "success": True, "exit_code": 0, "prog_id": 1},
+        ])
+        c = _serve_client(tmp_path, fake_broker)
+        results = c.batch_insert_dir("strategy", str(d))
+        assert len(results) == 1
+        assert results[0].success is True
+        req = fake_broker.call.call_args[0][0]
+        # The transmitted source carries the single U+00B4 character, not
+        # a double-encoded two-character expansion.
+        assert req["source"] == "{ author\u00b4s x }\r\n"
+
+    def test_read_source_invalid_utf8_raises(self, tmp_path):
+        """_read_source raises SourceFileError for non-UTF-8 files instead of
+        silently replacing invalid bytes."""
+        from tsdev_automation.exceptions import SourceFileError
+        bad = tmp_path / "bad.el"
+        bad.write_bytes(b'{ author\xb4s x }\r\n')
+        c = _serve_client(tmp_path, _serve_batch_broker([]))
+        with pytest.raises(SourceFileError, match="not valid UTF-8"):
+            c._read_source(bad)
 
     def test_batch_dir_serve_broker_crash_propagates(self, tmp_path):
         """Broker crash during batch_dir propagates as exception, not collected."""
@@ -6076,14 +6161,14 @@ class TestServeBatchDirOnProgress:
 
     @staticmethod
     def _fail_read_of(monkeypatch, filename: str) -> None:
-        real_read_text = Path.read_text
+        real_read_bytes = Path.read_bytes
 
-        def fake_read_text(self, *args, **kwargs):
+        def fake_read_bytes(self, *args, **kwargs):
             if self.name == filename:
                 raise OSError("permission denied")
-            return real_read_text(self, *args, **kwargs)
+            return real_read_bytes(self, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", fake_read_text)
+        monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
 
     @pytest.mark.parametrize("method_name,op", _DIR_OPS)
     def test_dir_ops_tagged_and_callback(self, tmp_path, method_name, op):

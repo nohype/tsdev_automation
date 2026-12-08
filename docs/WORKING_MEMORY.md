@@ -1,6 +1,16 @@
 # Working memory
 
-## Current state (2026-11-03) -- RCs done; debt wave implemented+reviewed+committed; targeted gate running
+## Current state (2026-12-08) -- UTF-8/orlib20 encoding fix VERIFIED + committed; rebased onto remote wave
+
+- **Incident root-caused and fixed (uncommitted):** valid UTF-8 source was decoded CP_ACP at the save boundary, double-encoding non-ASCII; the 65,533-byte incident file inflated to EXACTLY 65,535 bytes, hitting the probe-verified orlib20 encrypt/decrypt round-trip defect at 0xFFFF (KB Section 26). Fix: new strict codec `src/source_codec.{h,cpp}` (RFC-3629 validation, embedded-NUL rejection, exact-65535 refusal), wired into `TsDevLib::setSourceText`/`saveSource` (library funnel) + ALL CLI input paths (single ops, batch manifest/stdin/dir, serve inline dispatch, input-time AND dispatch-time). Python client: strict `read_bytes().decode("utf-8")` (also fixes silent CRLF->LF newline translation); per-item exit-3 in batch-dir loop.
+- **Test state:** test_source_codec 51/51 (incl. NUL cases); test_directory_batch all pass incl. new encoding cases; pytest 455 pass.
+- **VERIFIED END-TO-END (2026-12-08, elevated job-runner tmp/elev_job_runner.ps1 -- one UAC approval, job-drop pattern):** test_source_roundtrip 12/12 through REAL orlib20 -- non-ASCII insert/modify BYTE-EXACT round trips, incident-shaped 65533-byte compile-clean + BYTE-EXACT, 65535/invalid-UTF8 refused, 65534 accepted. CLI E2E with the REAL incident file: insert -> get-source BYTE-EXACT -> modify -> delete all PASS. 65535 CLI refusal exit 3 PASS. Mandatory production insert/modify/delete E2E gate satisfied. Full regression suite not yet run post-fix (all non-TS suites green: codec 51/51, directory batch, pytest 455). NOTE: this verification predates the rebase onto the remote 45-commit wave; post-rebase re-verification required.
+- **Adversarial review round 1 DISAPPROVED; all findings fixed** (F1 serve per-item decode collection, F3 incident fixture moved to ignored tmp/ -- never commit, F4 lead-byte offset alignment with Python, F5 empty-source funnel check, F6-F10 mechanical). All findings fixed and verified.
+- **Repo state:** local main rebased onto the remote 45-commit wave (RCs, list feature, ASCII sweep); incident fixture AD-30M-B1-R9db-4648-42.txt lives in gitignored tmp/ -- copyrighted third-party material, NEVER commit.
+
+
+
+## Prior state (2026-11-03, remote wave) -- RCs done; debt wave implemented+reviewed+committed
 
 - Debt wave (owner "fix ALL debt"): code audit 12 items (builder x10 sites, serve asymmetry note, recycleExit extraction + check 18, CLSID/MultiByte/SetEvent guards + Group 28, SEH macro, tag renames, invariant comments, manifest note), test debt (check-5 callsite check 12, check-9 spec-file pin, runner TimeoutSec, pre-clean + oracle gate, py unknown_type parity), docs staleness (HANDOFF banner, WM:14, :2325 pointers), infra (siggen glob, serve-CI local-only doc, tmp triage -> local_evidence/ 28 traces kept, ~100MB scratch dropped, bundle KEPT per owner), safety slices (harness join fix APPROVED+committed; fixture forensics: ops-caused leftover + clean-run .ell race -> .ell/.xml bounded polls APPROVED+committed f0f542b/b732dbe). Commits c825903..b732dbe (13 incl. whserver remainder 96cebf4). Targeted gate (rebuild + suites + production insert/modify/delete) running in background; then push all + CI watch + closeout.
 

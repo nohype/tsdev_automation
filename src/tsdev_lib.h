@@ -259,6 +259,12 @@ public:
     // isVerified: true when re-saving an already-verified item (modify path);
     //   false for new items (insert path). Controls flags bit 4 (is_verified)
     //   per TSDev FUN_00452290. See docs/RE/RE_M2_SAVEMODULE_NEW.md.
+    //
+    // ENCODING CONTRACT: `source` must be valid UTF-8 and must not be
+    // exactly 65535 bytes when encoded (the orlib20 round-trip defect);
+    // see src/source_codec.h. Input violating the contract is refused
+    // BEFORE any mutation (EDIT control untouched, SaveModule_New never
+    // invoked) and returns false.
     // Returns true on success.
     bool saveSource(ComponentType type, int progId, const std::string& source,
                     bool isVerified = false);
@@ -806,7 +812,12 @@ private:
 
     // --- Helpers ---
     HWND createHiddenEditControl();
-    void setSourceText(HWND hwnd, const std::string& source);
+    // Decode source as strict UTF-8 and place it into the hidden EDIT
+    // control. Returns false (control untouched) when the bytes are not
+    // valid UTF-8 — defense-in-depth at the encoding boundary; callers
+    // validate through source_codec first, so a false here means the
+    // caller skipped validation. See src/source_codec.h for the contract.
+    bool setSourceText(HWND hwnd, const std::string& source);
     void applyThreadCheckPatches();
     std::string readErrorsFromArray(const std::string* source);
 

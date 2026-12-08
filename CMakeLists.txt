@@ -136,6 +136,7 @@ add_custom_target(siggen DEPENDS ${GEN_INCLUDE_DIR}/signatures.gen.h)
 add_library(tsdev_lib STATIC
     src/tsdev_lib.cpp
     src/com_apartment_guard.cpp
+    src/source_codec.cpp
     src/persistence_integrity.cpp
     src/create_path_cleanup.cpp
     src/delete_disk_cleanup.cpp
@@ -186,6 +187,7 @@ target_link_libraries(tsdev_diag PUBLIC dbghelp user32)
 add_library(tsdev_lib_diag STATIC
     src/tsdev_lib.cpp
     src/com_apartment_guard.cpp
+    src/source_codec.cpp
     src/persistence_integrity.cpp
     src/create_path_cleanup.cpp
     src/delete_disk_cleanup.cpp
@@ -577,6 +579,17 @@ target_link_libraries(test_name_index_outcome PRIVATE tsdev_lib)
 add_executable(test_master_recs_seh tests/test_master_recs_seh.cpp)
 target_include_directories(test_master_recs_seh PRIVATE src)
 target_link_libraries(test_master_recs_seh PRIVATE tsdev_lib)
+# --- Source-text encoding boundary unit test ----------------------------------
+# Pure unit test for src/source_codec.{h,cpp}: strict RFC-3629 UTF-8
+# validation with exact first-invalid offsets, the exactly-65535-byte
+# orlib20 encryption round-trip guard, the strict UTF-8 -> UTF-16 decode
+# (the C2 B4 single-wchar regression pin), and the EDIT-control verbatim
+# round-trip platform assumptions the codec design relies on. No orlib20 /
+# warehouse / filesystem access, so it is NOT in TSDEV_ADMIN_TARGETS and
+# runs under -NoTs.
+add_executable(test_source_codec tests/test_source_codec.cpp)
+target_include_directories(test_source_codec PRIVATE src)
+target_link_libraries(test_source_codec PRIVATE tsdev_lib user32)
 
 # --- Diagnostic file-sink unit test (§7.1 diag build, TDD) --------------------
 # Pure unit test for the §7.1 diagnostic file sink (src/diag_log.h/.cpp):
@@ -1037,6 +1050,18 @@ target_link_libraries(test_get_source tsdev_lib)
 add_executable(test_auto_cleanup tests/test_auto_cleanup.cpp)
 target_link_libraries(test_auto_cleanup tsdev_lib)
 
+# --- Source encoding round-trip integration test ----------------------------
+# TS-dependent regression test for the strict-UTF-8 source codec boundary
+# (src/source_codec.h) end to end through the real orlib20 save/load path.
+# Pins THE incident regression: a valid non-ASCII UTF-8 source must round
+# trip BYTE-EXACT (the pre-fix CP_ACP conversion double-encoded it, and for
+# the incident file the inflation landed exactly on the broken 65,535-byte
+# orlib20 encryption/decryption round-trip defect). Also pins the fail-fast
+# refusal verdicts for exactly-65535-byte and invalid-UTF-8 sources.
+# Runs on a 64 MB-stack worker thread (same pattern as test_batch_upsert).
+add_executable(test_source_roundtrip tests/test_source_roundtrip.cpp)
+target_link_libraries(test_source_roundtrip tsdev_lib)
+
 # --- Workstream M slice M.1: CELCompiler field-layout parity integration test -
 # Historical TDD RED->GREEN transition test for the CELCompiler allocation /
 # setup / destruction parity with TSDev.exe. The M.1 implementation and test
@@ -1439,7 +1464,8 @@ option(TSDEV_REQUIRE_ADMIN
 # / test_tsdev_com_init_seam
 # / test_persistence_integrity / test_create_path_cleanup
 # / test_preop_hash_classification / test_delete_disk_cleanup
-# / test_close_warehouse / test_directory_batch / test_version_stamp
+# / test_close_warehouse / test_source_codec / test_directory_batch
+# / test_version_stamp
 # (pure unit tests, no TSDev Library access, run in CI under -NoTs from a
 # non-elevated runner).
 set(TSDEV_ADMIN_TARGETS
@@ -1459,6 +1485,7 @@ set(TSDEV_ADMIN_TARGETS
     test_enumerate
     test_upsert
     test_batch_upsert
+    test_source_roundtrip
     test_get_source
     test_auto_cleanup
     test_compiler_layout
@@ -1620,6 +1647,7 @@ add_dependencies(test_regression
     test_close_warehouse
     test_name_index_outcome
     test_master_recs_seh
+    test_source_codec
     test_diag_log
     test_whserver_health
     test_whserver_census
@@ -1640,6 +1668,7 @@ add_dependencies(test_regression
     test_enumerate
     test_upsert
     test_batch_upsert
+    test_source_roundtrip
     test_directory_batch
     test_get_source
     test_auto_cleanup

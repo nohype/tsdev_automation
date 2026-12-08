@@ -268,6 +268,7 @@
 // TsDevLib operations run on a 64 MB-stack worker thread.
 
 #include "tsdev_lib.h"
+#include "source_codec.h"      // strict UTF-8 save-path validation + 65535 guard
 #include "persistence_integrity.h"  // TVS-L.9: shared post-verify validator
 #include "create_path_cleanup.h"    // TVS-L.10: create-path cleanup ownership
 #include "ell_presence_poll.h"      // Slice-2 hardening #3: bounded post-verify .ell poll
@@ -2837,6 +2838,36 @@ bool cleanupCreatePathFailure(TsDevLib& lib, ComponentType type,
     return cleanupOk;
 }
 
+// Shared source-input validation shape (src/source_codec.h contract).
+// Maps the codec verdict onto the exit-3 "source_file_error" shape already
+// used for unreadable/empty sources: input that can never survive the save
+// path is an input error, not a warehouse-operation failure. Used by EVERY
+// validation point — the single-op input readers (cmdInsert/cmdModify/
+// cmdUpsert), the batch parse paths (parseManifestLines/parseDirectory),
+// and the dispatch cores (doInsert/doModify) — so the message and exit
+// code are identical no matter which layer rejects the input first.
+// Returns true when the source is acceptable; on false `r` carries
+// exitCode=3 and the codec's user-facing ASCII message.
+bool sourceInputAccepted(const std::string& source, CliResult& r) {
+    // Empty input is a permanent input error too (same exit-3 shape as the
+    // input-time file readers). The codec deliberately passes empty input
+    // as valid UTF-8 of length 0, so the funnel must reject it here --
+    // this is what covers serve requests, whose inline source reaches
+    // doInsert/doModify with no file-reading input stage.
+    if (source.empty()) {
+        r.exitCode = 3;
+        r.errorMessage = "source file is empty";
+        r.humanStderr = "tsdev_cli: source file is empty\n";
+        return false;
+    }
+    const tsdev::SourceValidation v = tsdev::validateSourceBytes(source);
+    if (v.valid()) return true;
+    r.exitCode = 3;
+    r.errorMessage = v.message;
+    r.humanStderr = std::string("tsdev_cli: ") + v.message + "\n";
+    return false;
+}
+
 // doInsert: when `flushPerItem` is true (single-item path), closeWarehouse() is
 // called AFTER all post-verify validation (.ell/.xml existence + L.9
 // persistence-integrity check) succeeds -- so that any cleanupCreatePathFailure
@@ -2850,6 +2881,17 @@ CliResult doInsert(TsDevLib& lib, ComponentType type,
     r.op = "insert";
     r.typeStr = typeStr;
     r.name = name;
+
+    // 0. Encoding-boundary validation BEFORE any warehouse interaction
+    //    (src/source_codec.h). This is the dispatch-core enforcement that
+    //    covers paths with no file-reading input stage -- above all serve
+    //    requests, whose inline source reaches this function directly.
+    //    Invalid input produces NO createEntry and NO partial-entry
+    //    cleanup: nothing is ever mutated for a source that cannot be
+    //    stored faithfully.
+    if (!sourceInputAccepted(source, r)) {
+        return r;
+    }
 
     // 1. Check if the component already exists -- fail loudly, no overwrite.
     int existing = lib.findExistPos(name, type);
@@ -3088,6 +3130,17 @@ CliResult doModify(TsDevLib& lib, ComponentType type,
     r.op = "modify";
     r.typeStr = typeStr;
     r.name = name;
+
+    // 0. Encoding-boundary validation BEFORE the pre-op snapshot and any
+    //    warehouse interaction (src/source_codec.h), mirroring doInsert:
+    //    invalid input must never replace an existing entry's stored
+    //    source, and it must not burn a modify cycle (snapshot + save +
+    //    verify) only to fail inside saveSource. Serve requests reach this
+    //    function directly with inline source, so this is their only
+    //    validation layer.
+    if (!sourceInputAccepted(source, r)) {
+        return r;
+    }
 
     // --- TVS-L.9 pre-op snapshot (when the files already exist) ---
     // Look up the existing ProgId so we can read the pre-op artifacts BEFORE
@@ -3559,6 +3612,16 @@ int cmdInsert(const std::string& typeStr,
         emitOutput(r, jsonMode);
         return 3;
     }
+    // Input-time encoding validation (src/source_codec.h): reject sources
+    // that can never survive the save path BEFORE spawning the worker
+    // thread and constructing TsDevLib (which loads orlib20, patches it,
+    // and opens the warehouse — heavy side effects for input that could
+    // never be stored). doInsert/doModify re-validate inside the worker;
+    // the verdict is deterministic, so the layers can never disagree.
+    if (!sourceInputAccepted(source, r)) {
+        emitOutput(r, jsonMode);
+        return 3;
+    }
 
     // Run the orlib flow on a 64 MB-stack worker thread (the compiler needs
     // a large stack and the EDIT control is thread-affine).
@@ -3689,6 +3752,16 @@ int cmdModify(const std::string& typeStr,
         r.exitCode = 3;
         r.errorMessage = "source file is empty";
         r.humanStderr = "tsdev_cli: source file is empty\n";
+        emitOutput(r, jsonMode);
+        return 3;
+    }
+    // Input-time encoding validation (src/source_codec.h): reject sources
+    // that can never survive the save path BEFORE spawning the worker
+    // thread and constructing TsDevLib (which loads orlib20, patches it,
+    // and opens the warehouse — heavy side effects for input that could
+    // never be stored). doInsert/doModify re-validate inside the worker;
+    // the verdict is deterministic, so the layers can never disagree.
+    if (!sourceInputAccepted(source, r)) {
         emitOutput(r, jsonMode);
         return 3;
     }
@@ -4402,6 +4475,16 @@ int cmdUpsert(const std::string& typeStr,
         emitOutput(r, jsonMode);
         return 3;
     }
+    // Input-time encoding validation (src/source_codec.h): reject sources
+    // that can never survive the save path BEFORE spawning the worker
+    // thread and constructing TsDevLib (which loads orlib20, patches it,
+    // and opens the warehouse — heavy side effects for input that could
+    // never be stored). doInsert/doModify re-validate inside the worker;
+    // the verdict is deterministic, so the layers can never disagree.
+    if (!sourceInputAccepted(source, r)) {
+        emitOutput(r, jsonMode);
+        return 3;
+    }
 
     // Run the orlib flow on a 64 MB-stack worker thread (the compiler needs
     // a large stack and the EDIT control is thread-affine).
@@ -4796,6 +4879,19 @@ void parseManifestLines(const std::string& content, bool needsSource,
                 item.result.name = nameTok;
                 item.result.exitCode = 3;
                 item.result.errorMessage = "source file is empty";
+                outItems.push_back(std::move(item));
+                continue;
+            }
+            // Input-time encoding validation (src/source_codec.h): an
+            // invalid-UTF-8 or exactly-65535-byte source is a PERMANENT
+            // input error, so it is classified preValid=false here —
+            // never dispatched, and never written into a resume manifest
+            // where it would be pointlessly retried. Same exit-3 shape as
+            // the empty/read-failure items above.
+            if (!sourceInputAccepted(item.source, item.result)) {
+                item.preValid = false;
+                item.result.typeStr = typeTok;
+                item.result.name = nameTok;
                 outItems.push_back(std::move(item));
                 continue;
             }
@@ -7271,6 +7367,17 @@ bool parseDirectory(int type, const std::string& typeStr, const std::string& dir
                 item.result.name = item.name;
                 item.result.exitCode = 3;
                 item.result.errorMessage = "source file is empty";
+                outItems.push_back(std::move(item));
+                continue;
+            }
+            // Mirror parseManifestLines: input-time encoding validation
+            // (src/source_codec.h). Invalid input is a permanent error —
+            // preValid=false, never dispatched, never retried through a
+            // resume manifest.
+            if (!sourceInputAccepted(item.source, item.result)) {
+                item.preValid = false;
+                item.result.typeStr = typeStr;
+                item.result.name = item.name;
                 outItems.push_back(std::move(item));
                 continue;
             }
@@ -10304,10 +10411,9 @@ int main(int argc, char** argv) {
         reducedArgc >= 2 ? reducedArgvPtr[1] : "";
 
     // Convert the narrow tsPathOverride to wide for the TsDevLib constructor.
-    // The existing toWide() helper lives in an anonymous namespace in
-    // tsdev_lib.cpp (file-local, not accessible here), so the conversion is
-    // performed inline using MultiByteToWideChar (the same Windows API that
-    // toWide() wraps) -- no duplicate named helper is introduced.
+    // CP_ACP is correct here: this is a filesystem path in the system's ANSI
+    // encoding, not EasyLanguage source text (which is strict UTF-8; see
+    // src/source_codec.h).
     std::wstring tsPathWide;
     const wchar_t* tsPathWidePtr = nullptr;
     if (tsPathOverride) {

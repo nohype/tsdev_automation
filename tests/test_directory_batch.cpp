@@ -374,6 +374,139 @@ int testSourceReading() {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Test 7: Input-time encoding validation (src/source_codec.h).
+// An invalid-UTF-8 source file must become a preValid=false item (exit 3)
+// that is never dispatched; a valid non-ASCII UTF-8 file (the incident
+// C2 B4 shape) must be accepted; an exactly-65,535-byte file must be
+// refused (the orlib20 round-trip defect guard).
+// ---------------------------------------------------------------------------
+int testEncodingValidation() {
+    std::fprintf(stdout, "\n[7] Encoding validation (UTF-8 strictness + 65535 guard)...\n");
+    fs::path dir = makeTempDir("encval");
+    try {
+        // 7a: invalid UTF-8 -- legacy Windows-1252 acute accent byte 0xB4.
+        {
+            writeFile(dir / "bad.el",
+                      std::string("{ author\xB4" "s }\r\nBuy;\r\n"));
+            std::vector<BatchItem> items;
+            std::vector<std::string> noExts;
+            parseDirectory(static_cast<int>(ComponentType::Strategy),
+                           "strategy", dir.string(), noExts,
+                           /*needsSource=*/true, items);
+            const BatchItem* bad = findItem(items, "bad");
+            if (!bad) {
+                fs::remove_all(dir);
+                return fail("[7a] missing bad item", 701);
+            }
+            if (bad->preValid) {
+                fs::remove_all(dir);
+                return fail("[7a] invalid-UTF-8 item must be preValid=false", 702);
+            }
+            if (bad->result.exitCode != 3) {
+                fs::remove_all(dir);
+                return fail("[7a] invalid-UTF-8 item must carry exit 3", 703);
+            }
+            if (bad->result.errorMessage.find("not valid UTF-8") == std::string::npos) {
+                std::fprintf(stderr, "    [7a] unexpected message: %s\n",
+                             bad->result.errorMessage.c_str());
+                fs::remove_all(dir);
+                return fail("[7a] message must name the UTF-8 verdict", 704);
+            }
+            std::fprintf(stdout, "    [7a] PASS: invalid UTF-8 -> preValid=false, exit 3\n");
+            fs::remove(dir / "bad.el");
+        }
+
+        // 7b: valid non-ASCII UTF-8 (the incident C2 B4 pair) is ACCEPTED.
+        {
+            writeFile(dir / "good.el",
+                      std::string("{ author\xC2\xB4" "s }\r\nBuy;\r\n"));
+            std::vector<BatchItem> items;
+            std::vector<std::string> noExts;
+            parseDirectory(static_cast<int>(ComponentType::Strategy),
+                           "strategy", dir.string(), noExts,
+                           /*needsSource=*/true, items);
+            const BatchItem* good = findItem(items, "good");
+            if (!good) {
+                fs::remove_all(dir);
+                return fail("[7b] missing good item", 711);
+            }
+            if (!good->preValid) {
+                std::fprintf(stderr, "    [7b] unexpected rejection: %s\n",
+                             good->result.errorMessage.c_str());
+                fs::remove_all(dir);
+                return fail("[7b] valid non-ASCII UTF-8 must be accepted", 712);
+            }
+            std::fprintf(stdout, "    [7b] PASS: valid non-ASCII UTF-8 accepted\n");
+            fs::remove(dir / "good.el");
+        }
+
+        // 7c: exactly 65,535 bytes refused; 65,534 accepted.
+        {
+            writeFile(dir / "broken.el", std::string(65535, 'a'));
+            writeFile(dir / "fine.el",   std::string(65534, 'a'));
+            std::vector<BatchItem> items;
+            std::vector<std::string> noExts;
+            parseDirectory(static_cast<int>(ComponentType::Strategy),
+                           "strategy", dir.string(), noExts,
+                           /*needsSource=*/true, items);
+            const BatchItem* broken = findItem(items, "broken");
+            const BatchItem* fine = findItem(items, "fine");
+            if (!broken || !fine) {
+                fs::remove_all(dir);
+                return fail("[7c] missing boundary items", 721);
+            }
+            if (broken->preValid || broken->result.exitCode != 3) {
+                fs::remove_all(dir);
+                return fail("[7c] 65535-byte file must be refused (exit 3)", 722);
+            }
+            if (broken->result.errorMessage.find("65535") == std::string::npos) {
+                std::fprintf(stderr, "    [7c] unexpected message: %s\n",
+                             broken->result.errorMessage.c_str());
+                fs::remove_all(dir);
+                return fail("[7c] message must name the 65535 verdict", 723);
+            }
+            if (!fine->preValid) {
+                fs::remove_all(dir);
+                return fail("[7c] 65534-byte file must be accepted", 724);
+            }
+            std::fprintf(stdout, "    [7c] PASS: 65535 refused, 65534 accepted\n");
+        }
+
+        // 7d: parseManifestLines applies the same validation to
+        // manifest-referenced source files.
+        {
+            writeFile(dir / "m_bad.el", std::string("{ author\xB4" "s }\r\n"));
+            writeFile(dir / "m_good.el", std::string("{ author\xC2\xB4" "s }\r\n"));
+            const std::string manifest =
+                "strategy m_bad " + (dir / "m_bad.el").string() + "\r\n"
+                "strategy m_good " + (dir / "m_good.el").string() + "\r\n";
+            std::vector<BatchItem> items;
+            parseManifestLines(manifest, /*needsSource=*/true, items);
+            const BatchItem* bad = findItem(items, "m_bad");
+            const BatchItem* good = findItem(items, "m_good");
+            if (!bad || !good) {
+                fs::remove_all(dir);
+                return fail("[7d] missing manifest items", 731);
+            }
+            if (bad->preValid || bad->result.exitCode != 3) {
+                fs::remove_all(dir);
+                return fail("[7d] manifest invalid-UTF-8 must be refused", 732);
+            }
+            if (!good->preValid) {
+                fs::remove_all(dir);
+                return fail("[7d] manifest valid UTF-8 must be accepted", 733);
+            }
+            std::fprintf(stdout, "    [7d] PASS: parseManifestLines validation matches\n");
+        }
+    } catch (const std::exception& e) {
+        fs::remove_all(dir);
+        return fail(e.what(), 799);
+    }
+    fs::remove_all(dir);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -390,6 +523,7 @@ int main() {
     stepRc = testEmptyDir();                   if (stepRc) rc = stepRc;
     stepRc = testSubdirSkipping();             if (stepRc) rc = stepRc;
     stepRc = testSourceReading();              if (stepRc) rc = stepRc;
+    stepRc = testEncodingValidation();         if (stepRc) rc = stepRc;
 
     if (rc == 0) {
         std::fprintf(stdout,

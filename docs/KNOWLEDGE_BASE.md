@@ -550,3 +550,33 @@ Item names live in the warehouse name index, not in the master record (Section 2
 - Names come from the CELTechInfo populated per item by `FUN_10044b90` (ORELUI20 abs `0x10044b90`, RVA `0x00044B90`, populate-CELTechInfo, called per item from `LoadList`), read at **CELTechInfo+0x10** (`docs\evidence\frida_enum_final.js`: `readCString(celTi.add(0x10))`; `FUN_10044b90` hook in `docs\evidence\frida_enum_trace.js`) -- NOT from the master record (Section 22). The earlier object+0x46 wide-string claim was an unverified note with no supporting artifact (the RE report records that offset as NOT needed and NOT used); it is superseded by the CELTechInfo+0x10 reads. [observed in archived Frida scripts]
 - Blockers for direct reuse: the required `CAnalysisTypeInfo` ctor is NOT exported (export table: `docs\evidence\exp_orelui20.txt`), and the CELTechInfo/CMap name-extraction layouts are internal. [PROVEN: export table + archived Frida scripts]
 - Verdict: strictly more binary internals than the Section 24 COM enumeration; recorded for reference, not used. [recorded observation]
+## 26. Source-text encoding boundary: strict UTF-8 + the 65,535-byte orlib20 round-trip defect (2026-12-08)
+
+Hard evidence behind the strict-UTF-8 save-path contract (implementation:
+`src/source_codec.{h,cpp}`, wired into `TsDevLib::setSourceText`/`saveSource`
+and all CLI input paths):
+
+1. **orlib20 stores source as UTF-8.** On save it reads the hidden Unicode
+   EDIT control and converts UTF-16 -> UTF-8 via `WideCharToMultiByte(CP_UTF8)`
+   (0xFDE9) in FUN_101081c0. Input source files are therefore UTF-8.
+2. **The pre-fix CP_ACP decode in `setSourceText` double-encoded non-ASCII
+   UTF-8** (C2 B4 became U+00C2 U+00B4 under Windows-1252), inflating the
+   stored payload. Production incident: a valid 65,533-byte file inflated to
+   EXACTLY 65,535 bytes.
+3. **orlib20 cannot round-trip a 65,535-byte (0xFFFF) payload** (probe-verified
+   against the production DLL with the real incident bytes):
+   `_DoEncryption2@16` encrypts with the normal type-2/3 algorithm, but
+   `_DoDecryption2@16` special-cases length 0xFFFF (`CMP EDX,0xFFFF` / `JZ` at
+   0x100fe731-0x100fe737) into a legacy rotation path that does NOT invert the
+   encryption. First mismatch at byte 0; 65,240 of 65,535 bytes wrong.
+   Lengths 65,534/65,536/65,537 round-trip exactly.
+4. **The EDIT control round-trips content verbatim** (pinned by the durable EDIT-control
+   round-trip checks in `tests/test_source_codec.cpp`): CRLF, lone LF, lone CR, control characters, VT/FF,
+   non-ASCII, 65k+ chars all byte-exact. Combined with strict UTF-8 <-> UTF-16
+   byte-exactness, the payload byte length equals the input byte length, so
+   validation can decide everything from the input bytes alone.
+5. **Embedded NUL bytes cannot round-trip** through the NUL-terminated
+   `SetWindowTextW`; they are rejected as invalid input.
+6. Compiler error line/col positions reported after corruption are misleading:
+   `readErrorsFromArray` maps compiler character offsets against the ORIGINAL
+   plaintext (`m_lastSource`), not the corrupted text the compiler saw.

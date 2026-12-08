@@ -106,6 +106,7 @@ $TestDefinitions = @(
     [pscustomobject]@{ Name = 'test_close_warehouse';        RequiresTs = $false }
     [pscustomobject]@{ Name = 'test_name_index_outcome';     RequiresTs = $false }
     [pscustomobject]@{ Name = 'test_master_recs_seh';        RequiresTs = $false }
+    [pscustomobject]@{ Name = 'test_source_codec';           RequiresTs = $false }
     [pscustomobject]@{ Name = 'test_preop_hash_classification'; RequiresTs = $false }
     [pscustomobject]@{ Name = 'test_ell_presence_poll'; RequiresTs = $false }
     [pscustomobject]@{ Name = 'test_orlib_resolver';         RequiresTs = $false }
@@ -137,6 +138,7 @@ $TestDefinitions = @(
     [pscustomobject]@{ Name = 'test_enumerate';              RequiresTs = $true  }
     [pscustomobject]@{ Name = 'test_upsert';                 RequiresTs = $true  }
     [pscustomobject]@{ Name = 'test_batch_upsert';           RequiresTs = $true  }
+    [pscustomobject]@{ Name = 'test_source_roundtrip';       RequiresTs = $true  }
     [pscustomobject]@{ Name = 'test_directory_batch';        RequiresTs = $false }
     [pscustomobject]@{ Name = 'test_get_source';             RequiresTs = $true  }
     [pscustomobject]@{ Name = 'test_delete';                 RequiresTs = $true  }

@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Sequence
 
 from . import _pipe
-from .exceptions import ElevationRequiredError, TsDevCrashError, TsDevError, TsDevWatchdogAbortError, UpdateRefusedError, exception_for
+from .exceptions import ElevationRequiredError, SourceFileError, TsDevCrashError, TsDevError, TsDevWatchdogAbortError, UpdateRefusedError, exception_for
 from .results import BatchProgress, BatchProgressCallback, TsDevErrorInfo, TsDevResult
 
 # The component types confirmed in tsdev_cli.cpp (parseType).
@@ -138,6 +138,21 @@ class BatchItem:
     name: str
     source: str | os.PathLike | None = None
     prevalid_failure: tuple[int, str] | None = None
+
+
+def _invalid_utf8_message(exc: UnicodeDecodeError) -> str:
+    """User-facing ASCII message for a non-UTF-8 source file.
+
+    Mirrors the C++ codec verdict text (src/source_codec.cpp
+    validateSourceBytes) so a file is rejected with the same shape no
+    matter which layer rejects it first.  ``exc.start`` is Python's
+    first-invalid-byte offset for the strict UTF-8 decoder.
+    """
+    return (
+        f"source is not valid UTF-8 (first invalid byte at offset {exc.start}); "
+        "EasyLanguage source files must be UTF-8 encoded -- convert the file "
+        "to UTF-8 and retry"
+    )
 
 
 def _validate_type(type_: str) -> str:
@@ -2464,10 +2479,24 @@ class TsDevClient:
         Mirrors :meth:`_materialize_source`'s path-vs-string detection, but
         returns the source text directly (for inline transmission over the
         pipe) instead of writing it to a temp file.
+
+        The file is decoded strictly as UTF-8 — the same contract the C++
+        save path enforces (src/source_codec.h).  A non-UTF-8 file raises
+        :class:`SourceFileError` with the first invalid byte offset rather
+        than silently replacing bytes with U+FFFD and storing corrupted
+        source the user never wrote (the pre-fix ``errors="replace"``
+        behavior).  Valid UTF-8 round-trips byte-exactly through the JSON
+        pipe, so faithfully encoded files are unaffected.
         """
         p = Path(source)
         if p.is_file():
-            return p.read_text(encoding="utf-8", errors="replace")
+            try:
+                # read_bytes + explicit decode: text mode would silently
+                # translate CRLF -> LF (universal newlines), corrupting the
+                # byte-exact round-trip the C++ save path guarantees.
+                return p.read_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SourceFileError(message=_invalid_utf8_message(exc)) from exc
         return source if isinstance(source, str) else str(source)
 
     def _single(
@@ -2866,7 +2895,33 @@ class TsDevClient:
                 "batch": {"id": batch_id, "index": index, "total": total},
             }
             if needs_source:
-                request["source"] = self._read_source(it.source)
+                try:
+                    request["source"] = self._read_source(it.source)
+                except SourceFileError as read_exc:
+                    # A client-side source failure (non-UTF-8 file) is a
+                    # per-item failure in position -- never dispatched, same
+                    # shape as _batch_dir_serve and the non-serve batch
+                    # contract. It invokes the callback and can cancel.
+                    result = TsDevResult(
+                        op=op,
+                        type=t,
+                        name=it.name,
+                        success=False,
+                        exit_code=3,
+                        error=TsDevErrorInfo(
+                            code="source_file_error",
+                            message=str(read_exc),
+                        ),
+                    )
+                    results.append(result)
+                    if _invoke_progress(on_progress, index, total, result):
+                        results.extend(
+                            _cancelled_result(op, t2, it2.name)
+                            for t2, it2 in validated[index:]
+                        )
+                        break
+                    i += 1
+                    continue
             obj = broker.call(request)
             _validate_serve_progress(obj, batch_id, index, total)
             result = TsDevResult.from_json(obj)
@@ -3115,11 +3170,24 @@ class TsDevClient:
             name, file_path = entries[i]
             index = i + 1
             if needs_source:
+                # Strict UTF-8 decode with NO newline translation (binary
+                # read + explicit decode — text mode would silently
+                # translate CRLF -> LF, corrupting the byte-exact
+                # round-trip) — the same contract the C++ save path
+                # enforces (src/source_codec.h).  The pre-fix
+                # ``errors="replace"`` silently mangled non-UTF-8 bytes into
+                # U+FFFD and stored source the user never wrote; a non-UTF-8
+                # file is now a per-item failure in position (same shape as
+                # the read-failure item below), never dispatched.
                 try:
-                    source = file_path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
+                    source = file_path.read_bytes().decode("utf-8")
+                except (OSError, UnicodeDecodeError) as read_exc:
                     # A local read failure is an actual completed result at
                     # this position: it invokes the callback and can cancel.
+                    if isinstance(read_exc, UnicodeDecodeError):
+                        item_message = _invalid_utf8_message(read_exc)
+                    else:
+                        item_message = f'failed to read source file "{file_path}"'
                     result = TsDevResult(
                         op=op,
                         type=t,
@@ -3128,7 +3196,7 @@ class TsDevClient:
                         exit_code=3,
                         error=TsDevErrorInfo(
                             code="source_file_error",
-                            message=f'failed to read source file "{file_path}"',
+                            message=item_message,
                         ),
                     )
                     results.append(result)

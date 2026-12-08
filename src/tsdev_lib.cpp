@@ -12,6 +12,7 @@
 #include "tsdev_lib.h"
 #include "orlib_resolver.h"
 #include "com_apartment_guard.h"
+#include "source_codec.h"       // strict UTF-8 save-path boundary + 65535 guard
 #include "delete_disk_cleanup.h"
 #include "diag_log.h"        // Sec. 7.1 diagnostic build (no-op without TSDEV_DIAG)
 #include "diag_watchdog.h"   // Sec. 7.1 diagnostic build (no-op without TSDEV_DIAG)
@@ -312,18 +313,13 @@ const size_t kCELCompilerSize = 0x58; // 88 bytes
 // The patch metadata (offsets, original/replacement bytes) is encoded
 // in signatures/v9.50.01.3344.json and loaded by the resolver's signature catalog.
 
-// Convert a UTF-8 / ANSI std::string to a std::wstring (ACP).
-std::wstring toWide(const std::string& s) {
-    if (s.empty()) return std::wstring();
-    int len = MultiByteToWideChar(CP_ACP, 0, s.c_str(),
-                                  static_cast<int>(s.size()), nullptr, 0);
-    std::wstring out(len, L'\0');
-    MultiByteToWideChar(CP_ACP, 0, s.c_str(),
-                        static_cast<int>(s.size()), &out[0], len);
-    return out;
-}
-
-// Convert a std::wstring to a UTF-8 / ANSI std::string (ACP).
+// Convert a std::wstring to an ANSI (CP_ACP) std::string. Used ONLY for
+// filesystem paths handed to orlib20's ANSI-era APIs — NEVER for source
+// text. Source text is UTF-8 at the orlib20 storage boundary and MUST go
+// through source_codec (utf8ToWideStrict) instead; the former shared
+// CP_ACP toWide() helper was removed because misapplying it to UTF-8
+// source bytes double-encoded every non-ASCII sequence (the
+// AD-30M-B1-R9db-4648-42 corruption incident; see source_codec.h).
 std::string toNarrow(const std::wstring& s) {
     if (s.empty()) return std::string();
     int len = WideCharToMultiByte(CP_ACP, 0, s.c_str(),
@@ -2001,10 +1997,46 @@ int TsDevLib::createEntry(ComponentType type, const std::string& name,
     return progId;
 }
 
+// saveSource input-validation helper, extracted because saveSource uses
+// __try/__except for the _SaveModule_New crossing and MSVC C2712 forbids
+// objects with destructors (SourceValidation carries a std::string) in
+// such functions. Returns true when the source satisfies the
+// src/source_codec.h contract; otherwise logs the user-facing codec
+// message at Error level and returns false.
+static bool sourceValidForSave(int progId, const std::string& source) {
+    const SourceValidation validation = validateSourceBytes(source);
+    if (!validation.valid()) {
+        tsdev_log_message(TsDevLogLevel::Error,
+                          "tsdev: saveSource refused for progId=%d: %s\n",
+                          progId, validation.message.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool TsDevLib::saveSource(ComponentType type, int progId,
                           const std::string& source, bool isVerified) {
+    // Encoding-boundary enforcement (src/source_codec.h): refuse input
+    // that cannot survive the save path. This is the single funnel every
+    // insert/modify/upsert flows through, so it is enforced here even
+    // though the CLI also validates at input time and in doInsert/doModify
+    // (those produce the user-facing diagnostics; this is defense-in-depth
+    // for direct library consumers). On refusal NOTHING is mutated: the
+    // EDIT control keeps its previous content and _SaveModule_New is never
+    // invoked, so a mismatched source can never be written into the entry.
+    if (!sourceValidForSave(progId, source)) {
+        return false;
+    }
     m_lastSource = source;
-    setSourceText(m_editorHwnd, source);
+    if (!setSourceText(m_editorHwnd, source)) {
+        // Unreachable after a successful validation (the decode is
+        // deterministic given valid UTF-8); defense-in-depth only.
+        tsdev_log_message(TsDevLogLevel::Error,
+                          "tsdev: saveSource UTF-8 decode failed for progId=%d "
+                          "after validation passed (internal inconsistency)\n",
+                          progId);
+        return false;
+    }
     // --- Workstream M slice M.2: invoke the optional test-only
     // save-module-ready hook immediately BEFORE the _SaveModule_New@20 call,
     // capturing the flags word (arg3) and password buffer (arg5) so a test
@@ -3803,6 +3835,20 @@ Result TsDevLib::modifyEntry(ComponentType type, const std::string& name,
     // while the stale .ell remains. The current post-verify persistence-
     // integrity validator in tsdev_cli detects and reports that condition.
     // It is detect-and-fail only; no rollback, retry, or restore is attempted.
+    // 0. Encoding-boundary validation (src/source_codec.h) BEFORE any
+    //    warehouse interaction: invalid input is invalid regardless of
+    //    whether the item exists, and the existing entry's stored source
+    //    must never be replaced by a source that cannot survive the save
+    //    path. The CLI validates earlier still (in doModify, before the
+    //    pre-op snapshot), so this exact path is defense-in-depth for
+    //    direct library consumers; the message is the codec's user-facing
+    //    text so a direct consumer gets the actionable detail rather than
+    //    a bare "saveSource failed".
+    const SourceValidation validation = validateSourceBytes(newSource);
+    if (!validation.valid()) {
+        return Result{false, validation.message, 0};
+    }
+
     // 1. Look up the existing component by name + type.
     int progId = findExistPos(name, type);
     TSDEV_DBG("tsdev: modifyEntry -- findExistPos(\"%s\", %d) = %d\n",
@@ -3863,9 +3909,19 @@ HWND TsDevLib::createHiddenEditControl() {
     return hEdit;
 }
 
-void TsDevLib::setSourceText(HWND hwnd, const std::string& source) {
-    std::wstring wide = toWide(source);
+bool TsDevLib::setSourceText(HWND hwnd, const std::string& source) {
+    // Strict UTF-8 boundary (src/source_codec.h): orlib20 re-encodes the
+    // EDIT text to UTF-8 on save, and strict UTF-8 -> UTF-16 -> UTF-8 is
+    // byte-exact, so decoding strictly here preserves the user's bytes
+    // exactly. The former CP_ACP conversion double-encoded every non-ASCII
+    // sequence. The EDIT control stores text verbatim for every content
+    // class probed (CRLF, lone LF/CR, control chars, 65k+ chars).
+    std::wstring wide;
+    if (!utf8ToWideStrict(source, wide)) {
+        return false;
+    }
     SetWindowTextW(hwnd, wide.c_str());
+    return true;
 }
 
 void TsDevLib::applyThreadCheckPatches() {
