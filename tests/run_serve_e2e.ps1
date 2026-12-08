@@ -132,8 +132,15 @@ $innerContent = @"
 `$pytestExitCode = 1
 try {
     Set-Location '$projectRoot'
+    # In Windows PowerShell 5.1, native-command stderr lines surface as error
+    # records, and ErrorActionPreference=Stop would turn them into TERMINATING
+    # errors. uv writes normal progress output (e.g. "Building ..." on a cold
+    # or stale cache) to stderr, so the merge below must run with Continue or
+    # the script dies mid-build before pytest even starts.
+    `$ErrorActionPreference = 'Continue'
     & '$uvPath' run pytest tests/test_serve_e2e.py $PytestArgs *>&1 |
         Out-File -FilePath '$outputFile' -Encoding UTF8
+    `$ErrorActionPreference = 'Stop'
     if (`$null -eq `$LASTEXITCODE) {
         throw 'uv did not provide a native process exit code'
     }

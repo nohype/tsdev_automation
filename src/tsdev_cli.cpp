@@ -2842,9 +2842,9 @@ bool cleanupCreatePathFailure(TsDevLib& lib, ComponentType type,
 // Maps the codec verdict onto the exit-3 "source_file_error" shape already
 // used for unreadable/empty sources: input that can never survive the save
 // path is an input error, not a warehouse-operation failure. Used by EVERY
-// validation point — the single-op input readers (cmdInsert/cmdModify/
+// validation point -- the single-op input readers (cmdInsert/cmdModify/
 // cmdUpsert), the batch parse paths (parseManifestLines/parseDirectory),
-// and the dispatch cores (doInsert/doModify) — so the message and exit
+// and the dispatch cores (doInsert/doModify) -- so the message and exit
 // code are identical no matter which layer rejects the input first.
 // Returns true when the source is acceptable; on false `r` carries
 // exitCode=3 and the codec's user-facing ASCII message.
@@ -3615,7 +3615,7 @@ int cmdInsert(const std::string& typeStr,
     // Input-time encoding validation (src/source_codec.h): reject sources
     // that can never survive the save path BEFORE spawning the worker
     // thread and constructing TsDevLib (which loads orlib20, patches it,
-    // and opens the warehouse — heavy side effects for input that could
+    // and opens the warehouse -- heavy side effects for input that could
     // never be stored). doInsert/doModify re-validate inside the worker;
     // the verdict is deterministic, so the layers can never disagree.
     if (!sourceInputAccepted(source, r)) {
@@ -3758,7 +3758,7 @@ int cmdModify(const std::string& typeStr,
     // Input-time encoding validation (src/source_codec.h): reject sources
     // that can never survive the save path BEFORE spawning the worker
     // thread and constructing TsDevLib (which loads orlib20, patches it,
-    // and opens the warehouse — heavy side effects for input that could
+    // and opens the warehouse -- heavy side effects for input that could
     // never be stored). doInsert/doModify re-validate inside the worker;
     // the verdict is deterministic, so the layers can never disagree.
     if (!sourceInputAccepted(source, r)) {
@@ -4478,7 +4478,7 @@ int cmdUpsert(const std::string& typeStr,
     // Input-time encoding validation (src/source_codec.h): reject sources
     // that can never survive the save path BEFORE spawning the worker
     // thread and constructing TsDevLib (which loads orlib20, patches it,
-    // and opens the warehouse — heavy side effects for input that could
+    // and opens the warehouse -- heavy side effects for input that could
     // never be stored). doInsert/doModify re-validate inside the worker;
     // the verdict is deterministic, so the layers can never disagree.
     if (!sourceInputAccepted(source, r)) {
@@ -4884,7 +4884,7 @@ void parseManifestLines(const std::string& content, bool needsSource,
             }
             // Input-time encoding validation (src/source_codec.h): an
             // invalid-UTF-8 or exactly-65535-byte source is a PERMANENT
-            // input error, so it is classified preValid=false here —
+            // input error, so it is classified preValid=false here --
             // never dispatched, and never written into a resume manifest
             // where it would be pointlessly retried. Same exit-3 shape as
             // the empty/read-failure items above.
@@ -7371,7 +7371,7 @@ bool parseDirectory(int type, const std::string& typeStr, const std::string& dir
                 continue;
             }
             // Mirror parseManifestLines: input-time encoding validation
-            // (src/source_codec.h). Invalid input is a permanent error —
+            // (src/source_codec.h). Invalid input is a permanent error --
             // preValid=false, never dispatched, never retried through a
             // resume manifest.
             if (!sourceInputAccepted(item.source, item.result)) {

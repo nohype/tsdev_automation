@@ -814,7 +814,7 @@ private:
     HWND createHiddenEditControl();
     // Decode source as strict UTF-8 and place it into the hidden EDIT
     // control. Returns false (control untouched) when the bytes are not
-    // valid UTF-8 — defense-in-depth at the encoding boundary; callers
+    // valid UTF-8 -- defense-in-depth at the encoding boundary; callers
     // validate through source_codec first, so a false here means the
     // caller skipped validation. See src/source_codec.h for the contract.
     bool setSourceText(HWND hwnd, const std::string& source);

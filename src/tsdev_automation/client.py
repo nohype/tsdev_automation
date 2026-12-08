@@ -2480,7 +2480,7 @@ class TsDevClient:
         returns the source text directly (for inline transmission over the
         pipe) instead of writing it to a temp file.
 
-        The file is decoded strictly as UTF-8 — the same contract the C++
+        The file is decoded strictly as UTF-8 -- the same contract the C++
         save path enforces (src/source_codec.h).  A non-UTF-8 file raises
         :class:`SourceFileError` with the first invalid byte offset rather
         than silently replacing bytes with U+FFFD and storing corrupted
@@ -3171,9 +3171,9 @@ class TsDevClient:
             index = i + 1
             if needs_source:
                 # Strict UTF-8 decode with NO newline translation (binary
-                # read + explicit decode — text mode would silently
+                # read + explicit decode -- text mode would silently
                 # translate CRLF -> LF, corrupting the byte-exact
-                # round-trip) — the same contract the C++ save path
+                # round-trip) -- the same contract the C++ save path
                 # enforces (src/source_codec.h).  The pre-fix
                 # ``errors="replace"`` silently mangled non-UTF-8 bytes into
                 # U+FFFD and stored source the user never wrote; a non-UTF-8

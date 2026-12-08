@@ -314,7 +314,7 @@ const size_t kCELCompilerSize = 0x58; // 88 bytes
 // in signatures/v9.50.01.3344.json and loaded by the resolver's signature catalog.
 
 // Convert a std::wstring to an ANSI (CP_ACP) std::string. Used ONLY for
-// filesystem paths handed to orlib20's ANSI-era APIs — NEVER for source
+// filesystem paths handed to orlib20's ANSI-era APIs -- NEVER for source
 // text. Source text is UTF-8 at the orlib20 storage boundary and MUST go
 // through source_codec (utf8ToWideStrict) instead; the former shared
 // CP_ACP toWide() helper was removed because misapplying it to UTF-8
