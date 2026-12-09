@@ -1209,8 +1209,12 @@ DWORD WINAPI runTest(LPVOID param) {
         st.totalFreeBytes        = 123ULL * 1024 * 1024;
         st.largestFreeBlockBytes = 40ULL * 1024 * 1024;
         st.privateBytes          = 0;
-        std::string ahl = whserverVasAbortLine(4321, st, 256, 64, false);
-        std::string ajl = whserverVasAbortLine(4321, st, 256, 64, true);
+        std::string ahl = whserverVasAbortLine(4321, st, 256, 64, 64, 32,
+                                               false);
+        std::string ajl = whserverVasAbortLine(4321, st, 256, 64, 64, 32,
+                                               true);
+        std::string rhl = whserverVasAbortLine(4321, st, 256, 64, 64, 32,
+                                               false, true);
         std::string mhl = whserverVasMeasureFailedLine(4321, false);
         std::string mjl = whserverVasMeasureFailedLine(4321, true);
         std::fprintf(stdout, "  [13d] abort human: %s\n", ahl.c_str());
@@ -1223,23 +1227,32 @@ DWORD WINAPI runTest(LPVOID param) {
         if (ahl.find("BATCH ABORTED") != 0 ||
             ahl.find("pid=4321") == std::string::npos ||
             ahl.find("free=123MB") == std::string::npos ||
-            ahl.find("largest=40MB") == std::string::npos) {
+            ahl.find("largest=40MB") == std::string::npos ||
+            ahl.find("abort floor free=64MB largest=32MB") == std::string::npos) {
             ec = fail("check13d: human abort line content wrong", 167);
+            return 0;
+        }
+        if (rhl.find("BATCH RECYCLE BOUNDARY") != 0 ||
+            rhl.find("BATCH ABORTED") != std::string::npos ||
+            rhl.find("attempting restart before next item") == std::string::npos) {
+            ec = fail("check13d: human recycle-boundary line content wrong", 168);
             return 0;
         }
         ordered_json abj = ordered_json::parse(ajl);
         if (abj["event"].get<std::string>() != "batch_aborted" ||
             abj["action"].get<std::string>() != "abort" ||
             abj["free_mb"].get<uint64_t>() != 123 ||
-            abj["largest_free_mb"].get<uint64_t>() != 40) {
-            ec = fail("check13d: JSON abort line content wrong", 168);
+            abj["largest_free_mb"].get<uint64_t>() != 40 ||
+            abj["abort_free_mb"].get<uint64_t>() != 64 ||
+            abj["abort_largest_free_mb"].get<uint64_t>() != 32) {
+            ec = fail("check13d: JSON abort line content wrong", 169);
             return 0;
         }
         ordered_json mbj = ordered_json::parse(mjl);
         if (mbj["event"].get<std::string>() !=
                 "whserver_vas_measure_failed" ||
             mbj["pid"].get<unsigned long>() != 4321UL) {
-            ec = fail("check13d: JSON measure_failed line wrong", 169);
+            ec = fail("check13d: JSON measure_failed line wrong", 172);
             return 0;
         }
 

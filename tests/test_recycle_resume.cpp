@@ -36,6 +36,7 @@
 #include "../src/tsdev_cli.cpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <fstream>
@@ -54,6 +55,129 @@ int fail(const char* msg, int code) {
 struct TestState {
     int exitCode = 0;
 };
+
+// Same-process fake worker used by the supervisor integration checks. It is
+// entered before the unit-test thread only when invoked as
+// `batch-insert --internal-batch-input ...`, so runBatchSupervisor can launch
+// this test executable through its production CreateProcess path without any
+// TradeStation contact.
+int fakeSupervisedBatchWorker(int argc, char** argv) {
+    size_t index = static_cast<size_t>(-1);
+    size_t total = static_cast<size_t>(-1);
+    std::string inputPath;
+    bool internal = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i] ? argv[i] : "";
+        if (arg == "--internal-batch-input" && i + 1 < argc) {
+            internal = true;
+            inputPath = argv[++i];
+        } else if (arg == "--internal-batch-index" && i + 1 < argc) {
+            if (!parseSizeTValue(argv[++i], index)) return 91;
+        } else if (arg == "--internal-batch-total" && i + 1 < argc) {
+            if (!parseSizeTValue(argv[++i], total)) return 91;
+        }
+    }
+    if (!internal || index == static_cast<size_t>(-1) ||
+        total == static_cast<size_t>(-1) || index >= total) {
+        return 92;
+    }
+    std::string canonical;
+    if (!readFile(inputPath, canonical) ||
+        canonical.find(kCanonicalBatchInputFormat) == std::string::npos) {
+        return 93;
+    }
+    std::vector<BatchItem> inputItems;
+    std::string inputErr;
+    if (!parseCanonicalBatchInput(canonical, "insert", inputItems, inputErr) ||
+        inputItems.size() != total - index) {
+        return 94;
+    }
+
+    const char* modeEnv = std::getenv("TSDEV_SUPERVISOR_TEST_MODE");
+    const std::string mode = modeEnv ? modeEnv : "once";
+    const char* prefixEnv = getenv("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX");
+    const std::string manifestPrefix = prefixEnv ? prefixEnv : "";
+    const bool refuseHere = mode == "refuse19" && index == 0;
+    const bool recycleHere = mode == "always18" ||
+                             (mode == "once" && index == 0) || refuseHere;
+    const size_t attempted = recycleHere ? index + 1 : total;
+    const int exitCode = refuseHere ? 19 : (recycleHere ? 18 : 0);
+
+    ordered_json segment = ordered_json::array();
+    for (size_t i = index; i < attempted; ++i) {
+        const BatchItem& item = inputItems[i - index];
+        ordered_json event;
+        event["event"] = "batch_item_completed";
+        event["batch_operation"] = "insert";
+        event["index"] = i + 1;
+        event["total"] = total;
+        event["type"] = item.typeStr;
+        event["name"] = item.name;
+        event["success"] = true;
+        event["exit_code"] = 0;
+        event["result"]["success"] = true;
+        event["result"]["exit_code"] = 0;
+        emitBatchProgress(event.dump());
+
+        ordered_json r;
+        r["op"] = "insert";
+        r["type"] = item.typeStr;
+        r["name"] = item.name;
+        r["internal_type_hex"] = hexEncodeBytes(item.typeStr);
+        r["internal_name_hex"] = hexEncodeBytes(item.name);
+        r["success"] = true;
+        r["exit_code"] = 0;
+        segment.push_back(std::move(r));
+    }
+    if (recycleHere) {
+        for (size_t i = attempted; i < total; ++i) {
+            const BatchItem& item = inputItems[i - index];
+            ordered_json r;
+            r["op"] = "insert";
+            r["type"] = item.typeStr;
+            r["name"] = item.name;
+            r["internal_type_hex"] = hexEncodeBytes(item.typeStr);
+            r["internal_name_hex"] = hexEncodeBytes(item.name);
+            r["success"] = false;
+            r["exit_code"] = 12;
+            r["error"]["code"] = "cancelled";
+            r["error"]["message"] = "boundary marker";
+            segment.push_back(std::move(r));
+        }
+        ordered_json rec;
+        rec["event"] = refuseHere ? "whserver_recycle_refused"
+                                  : "whserver_recycled";
+        rec["reason"] = refuseHere ? "census_lock"
+                                   : "recycle_deferred_own_session";
+        rec["detail"] = refuseHere ? "fake refusal" : "fake boundary";
+        rec["exit_code"] = exitCode;
+        rec["pid"] = 4242;
+        rec["free_mb"] = 10;
+        rec["index"] = attempted + 1;
+        rec["total"] = total;
+        if (!manifestPrefix.empty()) {
+            rec["manifest"] = manifestPrefix + "_" +
+                              std::to_string(index) + ".manifest";
+        }
+        emitBatchProgress(rec.dump());
+    }
+    ordered_json done;
+    done["event"] = "batch_completed";
+    done["batch_operation"] = "insert";
+    done["completed"] = attempted - index;
+    done["total"] = total;
+    done["successes"] = attempted - index;
+    done["failures"] = 0;
+    done["not_run"] = total - attempted;
+    done["cancelled"] = false;
+    done["close_failed"] = false;
+    done["exit_code"] = exitCode;
+    emitBatchProgress(done.dump());
+    const std::string out = segment.dump();
+    std::fwrite(out.c_str(), 1, out.size(), stdout);
+    std::fputc('\n', stdout);
+    return exitCode;
+}
 
 // Write a small scratch file; returns its path.
 std::string writeScratch(const std::filesystem::path& dir,
@@ -1129,7 +1253,8 @@ DWORD WINAPI runTest(LPVOID param) {
                 return 0;
             }
             const std::string h = whserverRecycleEventLine(def, false);
-            if (h.find("whserver.recycled") == std::string::npos ||
+            if (h.find("whserver.recycle_deferred") == std::string::npos ||
+                h.find("whserver.recycled") != std::string::npos ||
                 h.find("reason=recycle_deferred_own_session") ==
                     std::string::npos ||
                 h.find("exit=18") == std::string::npos) {
@@ -1519,8 +1644,8 @@ DWORD WINAPI runTest(LPVOID param) {
         bool stagedEmitted = false;
         std::string mpath = prestageRecycleBoundary(
             "insert", items, /*attempted=*/1, /*needsSource=*/false,
-            dir.string(), staged, /*jsonProgress=*/true, testEmit,
-            stagedEmitted);
+            dir.string(), staged, /*jsonProgress=*/true,
+            /*internalWorker=*/false, testEmit, stagedEmitted);
         std::fflush(stdout);
         bool restored = (_dup2(savedFd, _fileno(stdout)) == 0);
         _close(savedFd);
@@ -1784,6 +1909,669 @@ DWORD WINAPI runTest(LPVOID param) {
                              "(full vs prestaged)\n");
     }
 
+    // ------------------------------------------------------------------
+    // Check 19: canonical hidden-worker input round-trips the parsed tail
+    // byte-exactly, including pre-validation failures whose bytes are not
+    // valid UTF-8. This is the parse-once handoff contract.
+    // ------------------------------------------------------------------
+    {
+        std::error_code fsEc19;
+        std::filesystem::path dir =
+            std::filesystem::temp_directory_path(fsEc19) /
+            ("tsdev_canonical_unit_" + std::to_string(GetCurrentProcessId()));
+        if (fsEc19) {
+            ec = fail("check19: temp_directory_path failed", 220);
+            return 0;
+        }
+        std::filesystem::remove_all(dir, fsEc19);
+        std::filesystem::create_directories(dir, fsEc19);
+
+        std::vector<BatchItem> items;
+        BatchItem valid;
+        valid.typeStr = "function";
+        valid.type = ComponentType::Function;
+        valid.name = "A name with spaces";
+        valid.sourceFile = "C:\\input\\a.el";
+        valid.source = "vars: x(0);\nx = 1;\r\n";
+        valid.preValid = true;
+        items.push_back(valid);
+
+        BatchItem bad;
+        bad.typeStr = "not-a-type";
+        bad.name = std::string("bad\xffname", 8);
+        bad.sourceFile = "C:\\input\\bad.el";
+        bad.source = std::string("abc\0\xff", 5);
+        bad.preValid = false;
+        bad.result.typeStr = bad.typeStr;
+        bad.result.name = bad.name;
+        bad.result.exitCode = 3;
+        bad.result.errorMessage = std::string("bad" "\xff" "bytes", 9);
+        items.push_back(bad);
+
+        const std::string cpath = (dir / "canonical.json").string();
+        std::string cerr;
+        if (!writeCanonicalBatchInput(cpath, "insert", items, 0, cerr)) {
+            ec = fail("check19: writeCanonicalBatchInput failed", 221);
+            return 0;
+        }
+        std::string content;
+        if (!readFile(cpath, content)) {
+            ec = fail("check19: canonical file unreadable", 222);
+            return 0;
+        }
+        std::vector<BatchItem> round;
+        if (!parseCanonicalBatchInput(content, "insert", round, cerr) ||
+            round.size() != 2) {
+            ec = fail("check19: canonical parse failed", 223);
+            return 0;
+        }
+        if (round[0].typeStr != valid.typeStr ||
+            round[0].name != valid.name ||
+            round[0].sourceFile != valid.sourceFile ||
+            round[0].source != valid.source ||
+            !round[0].preValid ||
+            round[1].typeStr != bad.typeStr ||
+            round[1].name != bad.name ||
+            round[1].sourceFile != bad.sourceFile ||
+            round[1].source != bad.source ||
+            round[1].preValid ||
+            round[1].result.exitCode != 3 ||
+            round[1].result.errorMessage != bad.result.errorMessage) {
+            ec = fail("check19: canonical round-trip not byte-exact", 224);
+            return 0;
+        }
+        if (parseCanonicalBatchInput(content, "delete", round, cerr)) {
+            ec = fail("check19: op mismatch accepted", 225);
+            return 0;
+        }
+        ordered_json forged = ordered_json::parse(content);
+        forged["items"][1]["result"]["success"] = true;
+        if (parseCanonicalBatchInput(forged.dump(), "insert", round, cerr)) {
+            ec = fail("check19: forged pre-validation success accepted", 226);
+            return 0;
+        }
+        std::filesystem::remove_all(dir, fsEc19);
+        std::fprintf(stdout, "    PASS: canonical worker input round-trip\n");
+    }
+
+    // ------------------------------------------------------------------
+    // Check 20: supervisor merge helpers -- strict worker arrays, marker
+    // split validation, bounded-stop rewrite, and logical exit folding.
+    // ------------------------------------------------------------------
+    {
+        auto resultObj = [](int exitCode, bool success) {
+            ordered_json r;
+            r["success"] = success;
+            r["exit_code"] = exitCode;
+            r["error"]["code"] = exitCode == 12 ? "cancelled" : "x";
+            r["error"]["message"] = "m";
+            return r;
+        };
+        ordered_json arr = ordered_json::array();
+        arr.push_back(resultObj(0, true));
+        arr.push_back(resultObj(12, false));
+        arr.push_back(resultObj(12, false));
+        std::vector<ordered_json> parsed;
+        std::string perr;
+        if (!parseWorkerResultArray(arr.dump(), 3, parsed, perr) ||
+            parsed.size() != 3 ||
+            firstNotRunMarkerIndex(parsed) != 1 ||
+            !validateNoSuccessfulResultsAfterFirstNotRun(parsed)) {
+            ec = fail("check20: worker result parse/split failed", 230);
+            return 0;
+        }
+        std::vector<BatchItem> identityItems;
+        for (size_t i = 0; i < parsed.size(); ++i) {
+            BatchItem it;
+            it.type = ComponentType::Function;
+            it.typeStr = "function";
+            it.name = "Item" + std::to_string(i + 1);
+            identityItems.push_back(it);
+            parsed[i]["type"] = it.typeStr;
+            parsed[i]["name"] = it.name;
+            parsed[i]["internal_type_hex"] = hexEncodeBytes(it.typeStr);
+            parsed[i]["internal_name_hex"] = hexEncodeBytes(it.name);
+        }
+        if (!validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: worker result identity rejected matching items", 237);
+            return 0;
+        }
+        parsed[1]["internal_name_hex"] = hexEncodeBytes("WrongItem");
+        if (validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: worker result name mismatch accepted", 238);
+            return 0;
+        }
+        parsed[1]["internal_name_hex"] = hexEncodeBytes(identityItems[1].name);
+        parsed[1]["internal_type_hex"] = hexEncodeBytes("indicator");
+        if (validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: worker result type mismatch accepted", 239);
+            return 0;
+        }
+        parsed[1]["internal_type_hex"] = hexEncodeBytes(identityItems[1].typeStr);
+        parsed[1].erase("internal_name_hex");
+        if (validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: missing internal name identity accepted", 240);
+            return 0;
+        }
+        parsed[1]["internal_name_hex"] = "xyz";
+        if (validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: malformed internal name identity accepted", 241);
+            return 0;
+        }
+        parsed[1]["internal_name_hex"] = hexEncodeBytes(identityItems[1].name);
+        parsed[1].erase("internal_type_hex");
+        if (validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: missing internal type identity accepted", 243);
+            return 0;
+        }
+        parsed[1]["internal_type_hex"] = "xyz";
+        if (validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: malformed internal type identity accepted", 244);
+            return 0;
+        }
+        parsed[1]["internal_type_hex"] = hexEncodeBytes(identityItems[1].typeStr);
+        std::string ansiName;
+        ansiName.push_back('A');
+        ansiName.push_back(static_cast<char>(0xE9));
+        identityItems[1].name = ansiName;
+        parsed[1]["internal_name_hex"] = hexEncodeBytes(ansiName);
+        if (!validateWorkerResultIdentity(parsed, identityItems, 0, perr)) {
+            ec = fail("check20: ANSI high-byte identity rejected", 242);
+            return 0;
+        }
+        // Close-failure terminate-path emission seam: the hidden-worker array
+        // must still carry the lossless identity fields. The production path
+        // terminates immediately after this helper, so the test drives the
+        // helper directly instead of trying to survive terminateSelfNoDetach.
+        {
+            BatchParams closeParams;
+            closeParams.jsonProgress = true;
+            closeParams.internalWorker = true;
+            CliResult closeResult;
+            closeResult.op = "insert";
+            closeResult.typeStr = "function";
+            closeResult.name = ansiName;
+            closeResult.success = true;
+            closeResult.exitCode = 0;
+            closeParams.results.push_back(closeResult);
+            FILE* closeTmp = std::tmpfile();
+            if (!closeTmp) {
+                ec = fail("check20: tmpfile for terminate emission failed", 245);
+                return 0;
+            }
+            std::fflush(stdout);
+            const int savedOut = _dup(_fileno(stdout));
+            if (savedOut < 0 ||
+                _dup2(_fileno(closeTmp), _fileno(stdout)) != 0) {
+                if (savedOut >= 0) _close(savedOut);
+                std::fclose(closeTmp);
+                ec = fail("check20: stdout capture for terminate emission failed", 246);
+                return 0;
+            }
+            emitBatchOutputBeforeTerminate(&closeParams);
+            std::fflush(stdout);
+            const bool restoredOut = (_dup2(savedOut, _fileno(stdout)) == 0);
+            _close(savedOut);
+            std::string closeOut;
+            std::fseek(closeTmp, 0, SEEK_SET);
+            char closeBuf[1024];
+            size_t closeN = 0;
+            while ((closeN = std::fread(closeBuf, 1, sizeof(closeBuf), closeTmp)) > 0) {
+                closeOut.append(closeBuf, closeN);
+            }
+            std::fclose(closeTmp);
+            if (!restoredOut) {
+                ec = fail("check20: stdout restore after terminate emission failed", 247);
+                return 0;
+            }
+            ordered_json closeArr;
+            try {
+                closeArr = ordered_json::parse(closeOut);
+            } catch (const std::exception&) {
+                ec = fail("check20: terminate emission is not JSON", 248);
+                return 0;
+            }
+            if (!closeParams.resultsEmitted || !closeArr.is_array() ||
+                closeArr.size() != 1 ||
+                closeArr[0].value("internal_type_hex", std::string()) !=
+                    hexEncodeBytes("function") ||
+                closeArr[0].value("internal_name_hex", std::string()) !=
+                    hexEncodeBytes(ansiName)) {
+                ec = fail("check20: terminate emission omitted hidden identity", 249);
+                return 0;
+            }
+        }
+        if (parseWorkerResultArray(arr.dump(), 2, parsed, perr)) {
+            ec = fail("check20: wrong result count accepted", 231);
+            return 0;
+        }
+        ordered_json badArr = ordered_json::array();
+        badArr.push_back(resultObj(12, false));
+        badArr.push_back(resultObj(0, true));
+        if (!parseWorkerResultArray(badArr.dump(), 2, parsed, perr) ||
+            validateNoSuccessfulResultsAfterFirstNotRun(parsed)) {
+            ec = fail("check20: result after marker accepted", 232);
+            return 0;
+        }
+        parseWorkerResultArray(arr.dump(), 3, parsed, perr);
+        rewriteJsonNotRunMarkers(parsed, "bounded stop");
+        if (parsed[0]["error"]["message"].get<std::string>() != "m" ||
+            parsed[1]["error"]["message"].get<std::string>() != "bounded stop" ||
+            parsed[2]["error"]["message"].get<std::string>() != "bounded stop") {
+            ec = fail("check20: marker rewrite wrong", 233);
+            return 0;
+        }
+        parsed[0]["success"] = false;
+        if (supervisedBatchFinalExitCode(0, parsed) != 2 ||
+            supervisedBatchFinalExitCode(18, parsed) != 18) {
+            ec = fail("check20: final exit folding wrong", 234);
+            return 0;
+        }
+        parsed[0]["success"] = true;
+        if (supervisedBatchFinalExitCode(0, parsed) != 2) {
+            // The markers themselves are failures in the full logical array;
+            // a terminal clean worker must not erase their nonzero state.
+            ec = fail("check20: not-run tail folded to success", 235);
+            return 0;
+        }
+        if (kMaxBatchRecycleContinuations != 3) {
+            ec = fail("check20: recycle continuation bound changed", 236);
+            return 0;
+        }
+        std::fprintf(stdout, "    PASS: supervisor merge helpers\n");
+    }
+
+    // ------------------------------------------------------------------
+    // Check 21: hidden worker command carries the canonical input, logical
+    // progress window, resolved guard/recycle settings, and never the
+    // user-only progress/control transports.
+    // ------------------------------------------------------------------
+    {
+        BatchSupervisorLaunchOptions lo;
+        lo.tsPathOverride = "C:\\ts path";
+        lo.verboseCount = 2;
+        lo.traverse = true;
+        lo.dispatchTimeoutSecs = 123;
+        lo.resumeManifestDir = "C:\\resume dir";
+        lo.vasGuard.freeThresholdMB = 300;
+        lo.vasGuard.largestThresholdMB = 70;
+        lo.vasGuard.abortFreeMB = 50;
+        lo.vasGuard.abortLargestFreeMB = 20;
+        lo.recycle.mode = RecycleMode::Full;
+        std::string cmd, cerr;
+        if (!buildBatchWorkerCommand("insert", "C:\\tmp\\input file.json",
+                                     4, 9, lo, cmd, cerr)) {
+            ec = fail("check21: buildBatchWorkerCommand failed", 240);
+            return 0;
+        }
+        const char* need[] = {
+            " batch-insert ",
+            "--internal-batch-input",
+            "--internal-batch-index 4",
+            "--internal-batch-total 9",
+            "--json",
+            "--whserver-free-mb 300",
+            "--whserver-largest-free-mb 70",
+            "--whserver-abort-free-mb 50",
+            "--whserver-abort-largest-free-mb 20",
+            "--recycle-whserver",
+            "--internal-batch-resume-dir",
+            "--traverse-strategy-dependents",
+            "--dispatch-timeout-secs 123",
+            "-v -v"
+        };
+        for (const char* n : need) {
+            if (cmd.find(n) == std::string::npos) {
+                ec = fail("check21: worker command missing expected token", 241);
+                return 0;
+            }
+        }
+        if (cmd.find("--batch-progress-control") != std::string::npos ||
+            cmd.find("--pbar") != std::string::npos ||
+            cmd.find("--backup-cache") != std::string::npos ||
+            cmd.find("--restore-cache") != std::string::npos) {
+            ec = fail("check21: worker command carries user-only transport", 242);
+            return 0;
+        }
+
+        BatchSupervisorLaunchOptions disabled;
+        disabled.vasGuard.enabled = false;
+        disabled.recycle.mode = RecycleMode::Off;
+        std::string disabledCmd, disabledErr;
+        if (!buildBatchWorkerCommand("delete", "C:\\tmp\\tail.txt",
+                                     0, 2, disabled, disabledCmd, disabledErr) ||
+            disabledCmd.find("--no-whserver-vas-guard") == std::string::npos ||
+            disabledCmd.find("--no-recycle-whserver") == std::string::npos ||
+            disabledCmd.find("--whserver-free-mb") != std::string::npos ||
+            disabledCmd.find("--whserver-largest-free-mb") != std::string::npos ||
+            disabledCmd.find("--whserver-abort-free-mb") != std::string::npos ||
+            disabledCmd.find("--whserver-abort-largest-free-mb") != std::string::npos ||
+            disabledCmd.find("--recycle-whserver") != std::string::npos) {
+            ec = fail("check21: explicit-disable forwarding wrong", 244);
+            return 0;
+        }
+        size_t zv = 0;
+        if (!parseSizeTValue("0", zv) || zv != 0 ||
+            !parseSizeTValue("4294967295", zv) ||
+            parseSizeTValue("", zv) || parseSizeTValue("-1", zv) ||
+            parseSizeTValue("1x", zv)) {
+            ec = fail("check21: parseSizeTValue contract wrong", 243);
+            return 0;
+        }
+        std::fprintf(stdout, "    PASS: hidden worker command contract\n");
+    }
+
+    // check22: detached process launcher captures stdout intact, splits
+    // stderr into lines, propagates the natural exit code, and never
+    // terminates the child itself.
+    {
+        char exe[MAX_PATH] = {};
+        DWORD exeLen = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        if (exeLen == 0 || exeLen >= MAX_PATH) {
+            ec = fail("check22: GetModuleFileNameA failed", 250);
+            return 0;
+        }
+        std::string cmd = quoteCommandLineArg(exe) + " --emit-process-fixture";
+        std::vector<std::string> errLines;
+        BatchWorkerProcessResult wp = runBatchWorkerProcess(
+            cmd, [&](const std::string& line) { errLines.push_back(line); });
+        if (!wp.started || !wp.error.empty()) {
+            ec = fail("check22: runBatchWorkerProcess failed to start", 251);
+            return 0;
+        }
+        if (wp.exitCode != 42 ||
+            wp.stdoutText != "fixture-stdout\n" ||
+            errLines.size() != 2 ||
+            errLines[0] != "fixture-stderr-one" ||
+            errLines[1] != "fixture-stderr-two") {
+            ec = fail("check22: process capture contract wrong", 253);
+            return 0;
+        }
+        BatchWorkerProcessResult missing = runBatchWorkerProcess(
+            quoteCommandLineArg("C:\\definitely\\missing\\tsdev_cli.exe") +
+                " batch-insert --json",
+            [](const std::string&) {});
+        if (missing.started || missing.error.empty()) {
+            ec = fail("check22: launch failure was not reported", 254);
+            return 0;
+        }
+        std::fprintf(stdout, "    PASS: detached process launcher contract\n");
+    }
+
+    // check23/check24: run the REAL supervisor loop end-to-end against the
+    // same-executable fake worker above. This is still a pure unit test --
+    // no TsDevLib, no WHServer -- but it exercises canonical temp input,
+    // CreateProcess/pipe capture, progress translation, marker-tail
+    // reassignment, manifest retention, and the continuation bound.
+    auto captureSupervisor = [&](const std::vector<BatchItem>& items,
+                                 bool jsonOutput,
+                                 const std::string& stdoutPath,
+                                 const std::string& stderrPath,
+                                 int& rc) -> bool {
+        std::fflush(stdout);
+        std::fflush(stderr);
+        int savedOut = _dup(_fileno(stdout));
+        int savedErr = _dup(_fileno(stderr));
+        FILE* fo = std::fopen(stdoutPath.c_str(), "wb");
+        FILE* fe = std::fopen(stderrPath.c_str(), "wb");
+        if (savedOut < 0 || savedErr < 0 || !fo || !fe ||
+            _dup2(_fileno(fo), _fileno(stdout)) != 0 ||
+            _dup2(_fileno(fe), _fileno(stderr)) != 0) {
+            if (fo) std::fclose(fo);
+            if (fe) std::fclose(fe);
+            if (savedOut >= 0) _dup2(savedOut, _fileno(stdout));
+            if (savedErr >= 0) _dup2(savedErr, _fileno(stderr));
+            if (savedOut >= 0) _close(savedOut);
+            if (savedErr >= 0) _close(savedErr);
+            return false;
+        }
+        BatchSupervisorLaunchOptions opt;
+        rc = runBatchSupervisor("insert", items, jsonOutput,
+                                /*pbar=*/false, opt, std::string());
+        std::fflush(stdout);
+        std::fflush(stderr);
+        _dup2(savedOut, _fileno(stdout));
+        _dup2(savedErr, _fileno(stderr));
+        _close(savedOut);
+        _close(savedErr);
+        std::fclose(fo);
+        std::fclose(fe);
+        return true;
+    };
+    auto countOccurrences = [](const std::string& hay,
+                               const std::string& needle) {
+        size_t n = 0, pos = 0;
+        while ((pos = hay.find(needle, pos)) != std::string::npos) {
+            ++n;
+            pos += needle.size();
+        }
+        return n;
+    };
+    auto makeItems = [](size_t count) {
+        std::vector<BatchItem> items;
+        for (size_t i = 0; i < count; ++i) {
+            BatchItem it;
+            it.type = ComponentType::Function;
+            it.typeStr = "function";
+            it.name = "Item" + std::to_string(i + 1);
+            it.sourceFile = "C:\\input\\Item" + std::to_string(i + 1) + ".el";
+            it.source = "vars: x(0);\nx = 1;\n";
+            items.push_back(std::move(it));
+        }
+        return items;
+    };
+
+    {
+        std::error_code fsEc23;
+        std::filesystem::path dir =
+            std::filesystem::temp_directory_path(fsEc23) /
+            ("tsdev_supervisor_once_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(dir, fsEc23);
+        std::filesystem::create_directories(dir, fsEc23);
+        const std::string manifest0 =
+            writeScratch(dir, "m_0.manifest", "boundary");
+        const std::string stdoutPath = (dir / "stdout.txt").string();
+        const std::string stderrPath = (dir / "stderr.txt").string();
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", "once");
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX",
+                                (dir / "m").string().c_str());
+        int rc = -1;
+        if (!captureSupervisor(makeItems(3), /*jsonOutput=*/true,
+                               stdoutPath, stderrPath, rc)) {
+            ec = fail("check23: supervisor capture setup failed", 260);
+            return 0;
+        }
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", nullptr);
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX", nullptr);
+        std::string outText, errText;
+        readFile(stdoutPath, outText);
+        readFile(stderrPath, errText);
+        ordered_json merged;
+        bool mergedOk = false;
+        try {
+            merged = ordered_json::parse(outText);
+            mergedOk = merged.is_array() && merged.size() == 3;
+        } catch (const std::exception&) {
+        }
+        if (rc != 0 || !mergedOk ||
+            countOccurrences(errText, "\"event\":\"batch_completed\"") != 1 ||
+            countOccurrences(errText, "\"event\":\"batch_item_completed\"") != 3 ||
+            countOccurrences(errText, "\"event\":\"whserver_recycled\"") != 1 ||
+            std::filesystem::exists(manifest0)) {
+            ec = fail("check23: one-boundary supervisor merge wrong", 261);
+            return 0;
+        }
+        for (const ordered_json& r : merged) {
+            if (!r["success"].get<bool>() || r["exit_code"].get<int>() != 0) {
+                ec = fail("check23: marker tail was merged instead of continued", 262);
+                return 0;
+            }
+            if (r.contains("internal_name_hex") || r.contains("internal_type_hex")) {
+                ec = fail("check23: internal worker identity leaked into merged output", 263);
+                return 0;
+            }
+        }
+        std::filesystem::remove_all(dir, fsEc23);
+        std::fprintf(stdout, "    PASS: supervisor one-boundary continuation\n");
+    }
+
+    {
+        std::error_code fsEc24;
+        std::filesystem::path dir =
+            std::filesystem::temp_directory_path(fsEc24) /
+            ("tsdev_supervisor_bound_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(dir, fsEc24);
+        std::filesystem::create_directories(dir, fsEc24);
+        const std::string prefix = (dir / "b").string();
+        for (size_t i = 0; i <= kMaxBatchRecycleContinuations; ++i) {
+            writeScratch(dir,
+                         ("b_" + std::to_string(i) + ".manifest").c_str(),
+                         "boundary");
+        }
+        const std::string stdoutPath = (dir / "stdout.txt").string();
+        const std::string stderrPath = (dir / "stderr.txt").string();
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", "always18");
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX",
+                                prefix.c_str());
+        int rc = -1;
+        if (!captureSupervisor(makeItems(5), /*jsonOutput=*/true,
+                               stdoutPath, stderrPath, rc)) {
+            ec = fail("check24: supervisor capture setup failed", 270);
+            return 0;
+        }
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", nullptr);
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX", nullptr);
+        std::string outText, errText;
+        readFile(stdoutPath, outText);
+        readFile(stderrPath, errText);
+        ordered_json merged;
+        bool mergedOk = false;
+        try {
+            merged = ordered_json::parse(outText);
+            mergedOk = merged.is_array() && merged.size() == 5;
+        } catch (const std::exception&) {
+        }
+        if (rc != 18 || !mergedOk ||
+            countOccurrences(errText, "\"event\":\"batch_completed\"") != 1 ||
+            countOccurrences(errText, "\"event\":\"batch_item_completed\"") != 4 ||
+            countOccurrences(errText, "\"event\":\"whserver_recycled\"") != 4) {
+            ec = fail("check24: bounded supervisor result shape wrong", 271);
+            return 0;
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            if (!merged[i]["success"].get<bool>() ||
+                merged[i]["exit_code"].get<int>() != 0) {
+                ec = fail("check24: completed prefix wrong", 272);
+                return 0;
+            }
+        }
+        if (merged[4]["exit_code"].get<int>() != 12 ||
+            merged[4]["error"]["message"].get<std::string>().find(
+                "Batch stopped after 3 WHServer recycle(s)") ==
+                std::string::npos ||
+            !std::filesystem::exists(prefix + "_3.manifest") ||
+            std::filesystem::exists(prefix + "_0.manifest") ||
+            std::filesystem::exists(prefix + "_1.manifest") ||
+            std::filesystem::exists(prefix + "_2.manifest")) {
+            ec = fail("check24: bound manifest/marker semantics wrong", 273);
+            return 0;
+        }
+        std::filesystem::remove_all(dir, fsEc24);
+        std::fprintf(stdout, "    PASS: supervisor bounded continuation\n");
+    }
+
+    // Terminal refusal: no continuation is attempted, the marker tail names
+    // the refusal and retained manifest, and exit 19 propagates unchanged.
+    {
+        std::error_code fsEc25;
+        std::filesystem::path dir =
+            std::filesystem::temp_directory_path(fsEc25) /
+            ("tsdev_supervisor_refuse_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(dir, fsEc25);
+        std::filesystem::create_directories(dir, fsEc25);
+        const std::string prefix = (dir / "r").string();
+        const std::string manifest =
+            writeScratch(dir, "r_0.manifest", "boundary");
+        const std::string stdoutPath = (dir / "stdout.txt").string();
+        const std::string stderrPath = (dir / "stderr.txt").string();
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", "refuse19");
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX",
+                                prefix.c_str());
+        int rc = -1;
+        if (!captureSupervisor(makeItems(3), /*jsonOutput=*/true,
+                               stdoutPath, stderrPath, rc)) {
+            ec = fail("check25: supervisor capture setup failed", 280);
+            return 0;
+        }
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", nullptr);
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MANIFEST_PREFIX", nullptr);
+        std::string outText, errText;
+        readFile(stdoutPath, outText);
+        readFile(stderrPath, errText);
+        ordered_json merged;
+        bool mergedOk = false;
+        try {
+            merged = ordered_json::parse(outText);
+            mergedOk = merged.is_array() && merged.size() == 3;
+        } catch (const std::exception&) {
+        }
+        if (rc != 19 || !mergedOk ||
+            countOccurrences(errText, "\"event\":\"batch_completed\"") != 1 ||
+            countOccurrences(errText, "\"event\":\"whserver_recycle_refused\"") != 1 ||
+            !merged[0]["success"].get<bool>() ||
+            merged[1]["exit_code"].get<int>() != 12 ||
+            merged[1]["error"]["message"].get<std::string>().find(
+                "WHServer recycle was refused") == std::string::npos ||
+            merged[1]["error"]["message"].get<std::string>().find(manifest) ==
+                std::string::npos ||
+            merged[2]["error"]["message"].get<std::string>().find(manifest) ==
+                std::string::npos ||
+            !std::filesystem::exists(manifest)) {
+            ec = fail("check25: refusal tail semantics wrong", 281);
+            return 0;
+        }
+        std::filesystem::remove_all(dir, fsEc25);
+        std::fprintf(stdout, "    PASS: supervisor recycle refusal\n");
+    }
+
+    // Human mode: internal NDJSON is translated back to the pinned BATCH
+    // text lane, the deferred boundary no longer claims a recycle happened,
+    // and stdout keeps the documented batch contract (empty without --json).
+    {
+        std::error_code fsEc26;
+        std::filesystem::path dir =
+            std::filesystem::temp_directory_path(fsEc26) /
+            ("tsdev_supervisor_human_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(dir, fsEc26);
+        std::filesystem::create_directories(dir, fsEc26);
+        const std::string stdoutPath = (dir / "stdout.txt").string();
+        const std::string stderrPath = (dir / "stderr.txt").string();
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", "once");
+        int rc = -1;
+        if (!captureSupervisor(makeItems(3), /*jsonOutput=*/false,
+                               stdoutPath, stderrPath, rc)) {
+            ec = fail("check26: supervisor capture setup failed", 290);
+            return 0;
+        }
+        SetEnvironmentVariableA("TSDEV_SUPERVISOR_TEST_MODE", nullptr);
+        std::string outText, errText;
+        readFile(stdoutPath, outText);
+        readFile(stderrPath, errText);
+        if (rc != 0 || !outText.empty() ||
+            errText.find("BATCH SUCCESS [1/3]") == std::string::npos ||
+            errText.find("BATCH SUCCESS [2/3]") == std::string::npos ||
+            errText.find("BATCH SUCCESS [3/3]") == std::string::npos ||
+            errText.find("whserver.recycle_deferred") == std::string::npos ||
+            errText.find("whserver.recycled") != std::string::npos ||
+            countOccurrences(errText, "BATCH COMPLETE") != 1 ||
+            errText.find("\"event\":") != std::string::npos) {
+            ec = fail("check26: human supervisor translation wrong", 291);
+            return 0;
+        }
+        std::filesystem::remove_all(dir, fsEc26);
+        std::fprintf(stdout, "    PASS: supervisor human rendering\n");
+    }
+
     std::fprintf(stdout, "\n=== ALL CHECKS PASSED ===\n");
     return 0;
 }
@@ -1804,8 +2592,32 @@ DWORD WINAPI threadProc(LPVOID param) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    // Fake hidden-worker mode used by the real supervisor integration check.
+    // The command-line shape is intentionally the production batch-* shape.
+    bool internalWorkerArg = false;
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::strcmp(argv[i], "--internal-batch-input") == 0) {
+            internalWorkerArg = true;
+        }
+    }
+    if (argc > 1 && argv && argv[1] &&
+        std::strcmp(argv[1], "batch-insert") == 0 && internalWorkerArg) {
+        _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
+        return fakeSupervisedBatchWorker(argc, argv);
+    }
+    // Fixture mode for the detached-process-launcher check: produce one
+    // stdout payload, two stderr lines, and a distinctive natural exit code.
+    if (argc == 2 && argv && argv[1] &&
+        std::strcmp(argv[1], "--emit-process-fixture") == 0) {
+        _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
+        std::fprintf(stdout, "fixture-stdout\n");
+        std::fprintf(stderr, "fixture-stderr-one\nfixture-stderr-two\n");
+        return 42;
+    }
     std::fprintf(stdout, "=== test_recycle_resume (unit) ===\n");
 
     TestState st;

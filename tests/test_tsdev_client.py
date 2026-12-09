@@ -3,9 +3,8 @@
 
 Unit tests (default, fast) mock ``subprocess.run`` so they never touch the real
 ``tsdev_cli.exe`` or the TradeStation warehouse.  E2E tests (marked
-``@pytest.mark.e2e``) drive the real CLI and are skipped unless the CLI binary
-is discoverable (``TSDEV_CLI_PATH`` env var or the default ``build/Release``
-path exists).
+``@pytest.mark.e2e``) drive the real CLI and require both a discoverable CLI
+binary and the explicit live-test opt-in ``TSDEV_RUN_LIVE_E2E=1``.
 """
 
 from __future__ import annotations
@@ -8012,7 +8011,11 @@ def _cli_available() -> str | None:
 
 
 e2e_cli = _cli_available()
-e2e_skip = pytest.mark.skipif(e2e_cli is None, reason="tsdev_cli.exe not available")
+e2e_live_opt_in = os.environ.get("TSDEV_RUN_LIVE_E2E") == "1"
+e2e_skip = pytest.mark.skipif(
+    not e2e_live_opt_in or e2e_cli is None,
+    reason="live TradeStation E2E requires TSDEV_RUN_LIVE_E2E=1 and tsdev_cli.exe",
+)
 
 
 @e2e_skip

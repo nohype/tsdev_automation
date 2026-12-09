@@ -985,6 +985,22 @@ std::string batchItemCompletedLine(const std::string& op, size_t index,
     return line;
 }
 
+// Internal supervision channel: carry the human failure-detail block (compiler
+// diagnostics etc.) as data when the hidden worker is forced into NDJSON mode.
+// The supervisor consumes and suppresses this event in --json mode; in human
+// modes it re-emits the detail in the same position the legacy in-process
+// batch emitted it. This event is internal-only -- it is emitted only when
+// BatchParams::internalWorker is true and is not part of the client contract.
+std::string batchItemDetailLine(size_t index, size_t total,
+                                const std::string& detail) {
+    ordered_json j;
+    j["event"]  = "batch_item_detail";
+    j["index"]  = index;
+    j["total"]  = total;
+    j["detail"] = detail;
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 // Render the single batch_completed summary. cancelled inserts the CANCELLED
 // token in the human form; aborted (WHServer VAS guard) inserts the ABORTED
 // token plus the machine-readable aborted/abort_reason fields. A non-aborted
@@ -4921,6 +4937,251 @@ bool parseManifest(const std::string& path, bool needsSource,
     return true;
 }
 
+// --- Internal canonical batch input ------------------------------------------
+//
+// The direct-batch supervisor parses user input exactly once (manifest file,
+// stdin, or a directory scan) and passes the parsed BatchItem objects to its
+// hidden workers in this internal format. Every string is hexadecimal bytes,
+// not JSON text: EasyLanguage source is validated UTF-8 only for dispatchable
+// items, while component names and parse-time diagnostics are arbitrary byte
+// strings on this ANSI build. Hex keeps the canonical form byte-exact and
+// ASCII-only regardless of the input encoding.
+//
+// This is an internal same-version producer/consumer contract, not a user
+// manifest schema. The parser is deliberately strict: a corrupt internal
+// input fails closed instead of retargeting an item.
+const char* const kCanonicalBatchInputFormat = "tsdev-batch-input/1";
+
+std::string hexEncodeBytes(const std::string& s) {
+    static const char* const digits = "0123456789abcdef";
+    std::string out;
+    out.resize(s.size() * 2);
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char b = static_cast<unsigned char>(s[i]);
+        out[i * 2]     = digits[(b >> 4) & 0x0F];
+        out[i * 2 + 1] = digits[b & 0x0F];
+    }
+    return out;
+}
+
+bool hexDecodeBytes(const std::string& hex, std::string& out) {
+    if ((hex.size() % 2) != 0) return false;
+    auto nybble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    out.clear();
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = nybble(hex[i]);
+        const int lo = nybble(hex[i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out.push_back(static_cast<char>((hi << 4) | lo));
+    }
+    return true;
+}
+
+std::string canonicalHex(const std::string& s) {
+    return hexEncodeBytes(s);
+}
+
+// Serialize the subset of CliResult state a parse-time failure can carry.
+// Dispatch-time fields (prog ids, compiler output, cleanup detail) are
+// included when present so the internal round-trip does not depend on which
+// parse path produced the failure.
+ordered_json canonicalResultJson(const CliResult& r) {
+    ordered_json j;
+    j["type"]             = canonicalHex(r.typeStr);
+    j["name"]             = canonicalHex(r.name);
+    j["success"]          = r.success;
+    j["exit_code"]        = r.exitCode;
+    j["prog_id"]          = r.progId;
+    j["existing_prog_id"] = r.existingProgId;
+    j["ell_path"]         = canonicalHex(r.ellPath);
+    j["compile_errors"]   = canonicalHex(r.compileErrors);
+    j["human_stdout"]     = canonicalHex(r.humanStdout);
+    j["human_stderr"]     = canonicalHex(r.humanStderr);
+    j["error_message"]    = canonicalHex(r.errorMessage);
+    j["cleanup_error"]    = canonicalHex(r.cleanupError);
+    return j;
+}
+
+ordered_json canonicalBatchInputJson(
+    const std::string& op, const std::vector<BatchItem>& items,
+    size_t firstIndex) {
+    ordered_json root;
+    root["format"] = kCanonicalBatchInputFormat;
+    root["op"]     = op;
+    ordered_json arr = ordered_json::array();
+    for (size_t i = firstIndex; i < items.size(); ++i) {
+        const BatchItem& it = items[i];
+        ordered_json j;
+        j["type"]        = canonicalHex(it.typeStr);
+        j["name"]        = canonicalHex(it.name);
+        j["source_file"] = canonicalHex(it.sourceFile);
+        // A pre-validated failure is never dispatched; its source bytes are
+        // irrelevant and may intentionally be invalid UTF-8. They are still
+        // hex-encoded when present so the format stays uniform.
+        j["source"]      = canonicalHex(it.source);
+        j["pre_valid"]   = it.preValid;
+        if (!it.preValid) j["result"] = canonicalResultJson(it.result);
+        arr.push_back(std::move(j));
+    }
+    root["items"] = std::move(arr);
+    return root;
+}
+
+bool writeCanonicalBatchInput(const std::string& path,
+                              const std::string& op,
+                              const std::vector<BatchItem>& items,
+                              size_t firstIndex,
+                              std::string& err) {
+    if (firstIndex > items.size()) {
+        err = "canonical batch input start index is beyond the item count";
+        return false;
+    }
+    const ordered_json root = canonicalBatchInputJson(op, items, firstIndex);
+    const std::string text = root.dump(-1, ' ', false,
+        nlohmann::json::error_handler_t::replace) + "\n";
+    if (!writeFile(path, text)) {
+        err = "failed to write canonical batch input \"" + path + "\"";
+        return false;
+    }
+    return true;
+}
+
+bool canonicalHexField(const ordered_json& obj, const char* key,
+                       std::string& out, std::string& err) {
+    if (!obj.contains(key) || !obj[key].is_string()) {
+        err = std::string("canonical batch input field \"") + key +
+              "\" is missing or not a string";
+        return false;
+    }
+    if (!hexDecodeBytes(obj[key].get<std::string>(), out)) {
+        err = std::string("canonical batch input field \"") + key +
+              "\" is not valid hexadecimal";
+        return false;
+    }
+    return true;
+}
+
+bool canonicalIntField(const ordered_json& obj, const char* key,
+                       int& out, std::string& err) {
+    if (!obj.contains(key) || !obj[key].is_number_integer()) {
+        err = std::string("canonical batch input field \"") + key +
+              "\" is missing or not an integer";
+        return false;
+    }
+    out = obj[key].get<int>();
+    return true;
+}
+
+bool parseCanonicalResult(const ordered_json& j, CliResult& r,
+                          std::string& err) {
+    if (!j.is_object()) {
+        err = "canonical batch input result is not an object";
+        return false;
+    }
+    if (!canonicalHexField(j, "type", r.typeStr, err) ||
+        !canonicalHexField(j, "name", r.name, err) ||
+        !canonicalHexField(j, "ell_path", r.ellPath, err) ||
+        !canonicalHexField(j, "compile_errors", r.compileErrors, err) ||
+        !canonicalHexField(j, "human_stdout", r.humanStdout, err) ||
+        !canonicalHexField(j, "human_stderr", r.humanStderr, err) ||
+        !canonicalHexField(j, "error_message", r.errorMessage, err) ||
+        !canonicalHexField(j, "cleanup_error", r.cleanupError, err) ||
+        !canonicalIntField(j, "exit_code", r.exitCode, err) ||
+        !canonicalIntField(j, "prog_id", r.progId, err) ||
+        !canonicalIntField(j, "existing_prog_id", r.existingProgId, err)) {
+        return false;
+    }
+    if (!j.contains("success") || !j["success"].is_boolean()) {
+        err = "canonical batch input field \"success\" is missing or not a boolean";
+        return false;
+    }
+    r.success = j["success"].get<bool>();
+    return true;
+}
+
+// Parse one canonical input payload. `expectedOp` must match the producer's
+// op so an internal file cannot accidentally be submitted to the wrong batch
+// operation. Returns false with a concise diagnostic on any schema violation.
+bool parseCanonicalBatchInput(const std::string& content,
+                              const std::string& expectedOp,
+                              std::vector<BatchItem>& outItems,
+                              std::string& err) {
+    ordered_json root;
+    try {
+        root = ordered_json::parse(content);
+    } catch (const std::exception& e) {
+        err = std::string("canonical batch input is not valid JSON: ") + e.what();
+        return false;
+    }
+    if (!root.is_object() ||
+        !root.contains("format") || !root["format"].is_string() ||
+        root["format"].get<std::string>() != kCanonicalBatchInputFormat ||
+        !root.contains("op") || !root["op"].is_string() ||
+        !root.contains("items") || !root["items"].is_array()) {
+        err = "canonical batch input has an invalid header";
+        return false;
+    }
+    if (root["op"].get<std::string>() != expectedOp) {
+        err = "canonical batch input op does not match the batch subcommand";
+        return false;
+    }
+    outItems.clear();
+    size_t ordinal = 0;
+    for (const ordered_json& j : root["items"]) {
+        ++ordinal;
+        if (!j.is_object()) {
+            err = "canonical batch input item " + std::to_string(ordinal) +
+                  " is not an object";
+            return false;
+        }
+        BatchItem it;
+        if (!canonicalHexField(j, "type", it.typeStr, err) ||
+            !canonicalHexField(j, "name", it.name, err) ||
+            !canonicalHexField(j, "source_file", it.sourceFile, err) ||
+            !canonicalHexField(j, "source", it.source, err)) {
+            return false;
+        }
+        if (!j.contains("pre_valid") || !j["pre_valid"].is_boolean()) {
+            err = "canonical batch input field \"pre_valid\" is missing or not a boolean";
+            return false;
+        }
+        it.preValid = j["pre_valid"].get<bool>();
+        ComponentType ct;
+        if (parseType(it.typeStr, ct)) {
+            it.type = ct;
+        } else if (it.preValid) {
+            err = "canonical batch input item " + std::to_string(ordinal) +
+                  " is dispatchable but has an unknown type";
+            return false;
+        }
+        if (!it.preValid) {
+            if (!j.contains("result") ||
+                !parseCanonicalResult(j["result"], it.result, err)) {
+                if (!j.contains("result")) {
+                    err = "canonical batch input item " +
+                          std::to_string(ordinal) +
+                          " is pre-validated false but has no result";
+                }
+                return false;
+            }
+            if (it.result.success) {
+                err = "canonical batch input item " +
+                      std::to_string(ordinal) +
+                      " is pre-validated false but carries a success result";
+                return false;
+            }
+        }
+        outItems.push_back(std::move(it));
+    }
+    return true;
+}
+
 // --- TVS C: cooperative stdin batch control ---------------------------------
 //
 // --batch-progress-control turns stdin into a control channel while the
@@ -5236,18 +5497,28 @@ std::string whserverVasMeasureFailedLine(DWORD pid, bool jsonOutput) {
            std::to_string(static_cast<unsigned long>(pid)) + " (continuing)";
 }
 
-// Render the loud abort event emitted when the WHServer VAS-headroom guard
-// fires (breach semantics: measured value STRICTLY below its threshold).
+// Render the loud guard-boundary event emitted when the WHServer
+// VAS-headroom guard fires (breach semantics: measured value STRICTLY below
+// its threshold). The trigger pair is only the restart threshold; the abort
+// pair is the decisive hard floor, so both are always explicit. `forRecycle`
+// distinguishes a resumable recycle boundary from a terminal abort without
+// changing the pinned JSON event name.
 // JSON: {event:"batch_aborted", reason:"whserver_vas_headroom", pid,
 //        free_mb, largest_free_mb, threshold_free_mb,
-//        threshold_largest_mb, action:"abort"}. Human:
-//   BATCH ABORTED: WHServer VAS headroom below threshold
-//   (pid=N free=XMB largest=YMB thresholds free=TMB largest=CMB);
-//   aborting before next item
+//        threshold_largest_mb, abort_free_mb, abort_largest_free_mb,
+//        action:"recycle"|"abort"}. Human:
+//   BATCH RECYCLE BOUNDARY: WHServer memory low (...); attempting restart
+//   before next item
+// or:
+//   BATCH ABORTED: WHServer memory below abort floor (...); aborting before
+//   next item
 std::string whserverVasAbortLine(DWORD pid, const tsdev::WhVasStats& st,
                                  unsigned thresholdFreeMB,
                                  unsigned thresholdLargestMB,
-                                 bool jsonOutput) {
+                                 unsigned abortFreeMB,
+                                 unsigned abortLargestFreeMB,
+                                 bool jsonOutput,
+                                 bool forRecycle = false) {
     const uint64_t freeMB    = st.totalFreeBytes        / (1024 * 1024);
     const uint64_t largestMB = st.largestFreeBlockBytes / (1024 * 1024);
     if (jsonOutput) {
@@ -5259,15 +5530,24 @@ std::string whserverVasAbortLine(DWORD pid, const tsdev::WhVasStats& st,
         j["largest_free_mb"]        = largestMB;
         j["threshold_free_mb"]      = thresholdFreeMB;
         j["threshold_largest_mb"]   = thresholdLargestMB;
-        j["action"]                 = "abort";
+        j["abort_free_mb"]          = abortFreeMB;
+        j["abort_largest_free_mb"]  = abortLargestFreeMB;
+        j["action"]                 = forRecycle ? "recycle" : "abort";
         return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     }
-    return "BATCH ABORTED: WHServer VAS headroom below threshold (pid=" +
-           std::to_string(static_cast<unsigned long>(pid)) +
-           " free=" + std::to_string(freeMB) + "MB" +
-           " largest=" + std::to_string(largestMB) + "MB" +
-           " thresholds free=" + std::to_string(thresholdFreeMB) + "MB" +
-           " largest=" + std::to_string(thresholdLargestMB) + "MB" +
+    std::string context =
+        "pid=" + std::to_string(static_cast<unsigned long>(pid)) +
+        " free=" + std::to_string(freeMB) + "MB" +
+        " largest=" + std::to_string(largestMB) + "MB" +
+        " trigger free=" + std::to_string(thresholdFreeMB) + "MB" +
+        " largest=" + std::to_string(thresholdLargestMB) + "MB" +
+        "; abort floor free=" + std::to_string(abortFreeMB) + "MB" +
+        " largest=" + std::to_string(abortLargestFreeMB) + "MB";
+    if (forRecycle) {
+        return "BATCH RECYCLE BOUNDARY: WHServer memory low (" + context +
+               "); attempting restart before next item";
+    }
+    return "BATCH ABORTED: WHServer memory below abort floor (" + context +
            "); aborting before next item";
 }
 
@@ -5369,6 +5649,7 @@ std::string whserverVasContinueLine(DWORD pid, uint64_t freeMB,
         j["pid"]             = static_cast<unsigned long>(pid);
         j["free_mb"]         = freeMB;
         j["largest_free_mb"] = largestMB;
+        j["trigger_free_mb"] = triggerFreeMB;
         j["cause"]           = vasContinueCauseName(cause);
         j["action"]          = "continue";
         return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
@@ -5513,12 +5794,14 @@ std::string whserverRecycleEventLine(const tsdev::RecycleResult& rec,
                                      uint64_t freeMB = 0,
                                      size_t boundaryIndex = 0,
                                      size_t total = 0,
-                                     const std::string& manifestPath = "") {
+                                     const std::string& manifestPath = "",
+                                     bool detailAlreadyRendered = false) {
     const bool recycled =
         (rec.outcome == tsdev::RecycleOutcome::Recycled);
     const char* event = recycled ? "whserver_recycled"
                                  : "whserver_recycle_refused";
-    const std::string detail = recycleDetailText(rec);
+    const std::string detail = detailAlreadyRendered
+        ? rec.detail : recycleDetailText(rec);
     if (jsonOutput) {
         ordered_json j;
         j["event"]     = event;
@@ -5534,8 +5817,14 @@ std::string whserverRecycleEventLine(const tsdev::RecycleResult& rec,
         if (!manifestPath.empty()) j["manifest"] = manifestPath;
         return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     }
-    std::string s = std::string("tsdev_cli: whserver.") +
-        (recycled ? "recycled" : "recycle_refused") +
+    // JSON keeps the pinned whserver_recycled event name even for the
+    // exit-18 own-session defer (the Python client keys on it). Human output
+    // has no such parser constraint: say deferred when no recycle happened
+    // here instead of claiming one did.
+    const char* humanEvent = !recycled ? "recycle_refused"
+        : (rec.reason == "recycle_deferred_own_session" ? "recycle_deferred"
+                                                        : "recycled");
+    std::string s = std::string("tsdev_cli: whserver.") + humanEvent +
         " reason=" + rec.reason;
     if (!detail.empty()) s += " " + detail;
     s += " exit=" + std::to_string(rec.exitCode);
@@ -5701,7 +5990,8 @@ bool writeResumeManifest(const std::string& dir,
 // anonymous namespace) but the recycle close_failed path must emit the
 // results array from the WORKER before TerminateProcess-self -- the main
 // thread never gets a turn on that path (design Sec. 4.1 emission ordering).
-void emitBatchOutput(const std::vector<CliResult>& results);
+void emitBatchOutput(const std::vector<CliResult>& results,
+                     bool internalWorker = false);
 
 // Sec. 4.1 step-2 writer shared by the pre-stage and the post-close tail.
 // Writes the resume manifest for [attempted, total), emitting the loud
@@ -5765,6 +6055,7 @@ std::string prestageRecycleBoundary(
     const std::string& resumeManifestDir,
     std::vector<CliResult>& results,
     bool jsonProgress,
+    bool internalWorker,
     const std::function<void(const std::string&)>& emitLine,
     bool& resultsEmitted) {
     for (size_t j = attempted; j < items.size(); ++j) {
@@ -5772,7 +6063,7 @@ std::string prestageRecycleBoundary(
             op, items[j], kRecycleDeferredMarkerMessage));
     }
     if (jsonProgress) {
-        emitBatchOutput(results);
+        emitBatchOutput(results, internalWorker);
         resultsEmitted = true;
     }
     return writeRecycleBoundaryManifest(items, attempted, needsSource,
@@ -5800,6 +6091,7 @@ struct RecycleBoundaryEmitParams {
     const std::string* resumeManifestDir = nullptr;
     std::vector<CliResult>* results = nullptr;
     bool jsonProgress = false;
+    bool internalWorker = false;
     bool* resultsEmitted = nullptr;  // in/out
     bool boundaryPrestaged = false;
     const std::string* prestagedManifestPath = nullptr;
@@ -5821,7 +6113,7 @@ std::string recycleExitBoundaryEmit(RecycleBoundaryEmitParams& q) {
     // record -- emit + flush it HERE before the manifest the event
     // carries (skipped when already staged pre-close).
     if (q.jsonProgress && !*q.resultsEmitted) {
-        emitBatchOutput(*q.results);
+        emitBatchOutput(*q.results, q.internalWorker);
         *q.resultsEmitted = true;
     }
     // Manifest-reuse: the staged file rides the event, never rewritten.
@@ -6272,6 +6564,21 @@ bool parseTimeoutSecs(const std::string& s, unsigned& out) {
     return true;
 }
 
+// Strict decimal size_t parse for hidden worker metadata. No sign, whitespace,
+// or junk; overflow fails closed.
+bool parseSizeTValue(const std::string& s, size_t& out) {
+    if (s.empty()) return false;
+    size_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        const size_t digit = static_cast<size_t>(c - '0');
+        if (v > (static_cast<size_t>(-1) - digit) / 10) return false;
+        v = v * 10 + digit;
+    }
+    out = v;
+    return true;
+}
+
 // Parameters passed to the batch worker thread.
 struct BatchParams {
     std::string             op;  // "insert"/"modify"/"delete"
@@ -6305,7 +6612,25 @@ struct BatchParams {
     // manifest the post-close event carries.
     bool                    boundaryPrestaged = false;
     std::string             prestagedManifestPath;
+    // Hidden supervisor/worker continuation controls. `items` is the current
+    // segment; progressIndexOffset/displayTotal render its positions in the
+    // original logical batch so item progress never resets across an exit-18
+    // continuation. internalWorker additionally emits machine-readable
+    // failure-detail events for the never-attached supervisor to render.
+    size_t                  progressIndexOffset = 0;
+    size_t                  progressTotalOverride = 0;
+    bool                    internalWorker = false;
 };
+
+// Production emission seam for the close-failure terminate path. The process
+// terminates immediately after this helper, so the unit test drives this exact
+// emission logic rather than trying to survive terminateSelfNoDetach.
+void emitBatchOutputBeforeTerminate(BatchParams* p) {
+    if (p->jsonProgress) {
+        emitBatchOutput(p->results, p->internalWorker);
+        p->resultsEmitted = true;
+    }
+}
 
 // The batch worker: constructs ONE TsDevLib, loops over items IN ORDER using
 // the shared doInsert/doModify/doDelete logic, collects results, calls
@@ -6318,9 +6643,19 @@ DWORD WINAPI runBatch(LPVOID param) {
     installThreadFatalContainment();  // P4-e: per-thread terminate guard
     BatchParams* p = static_cast<BatchParams*>(param);
     const std::string& op = p->op;
-    const size_t total = p->items.size();
+    // itemCount is this worker segment's length. `total` is the DISPLAYED
+    // logical-batch total; in a hidden continuation worker the supervisor
+    // supplies the original total plus progressIndexOffset so progress never
+    // resets to 1/<tail>. In the legacy in-process path the override is zero
+    // and the two counts are identical.
+    const size_t itemCount = p->items.size();
+    const size_t total =
+        p->progressTotalOverride != 0 ? p->progressTotalOverride : itemCount;
+    auto progressIndex = [&](size_t segmentIndex) -> size_t {
+        return p->progressIndexOffset + segmentIndex;
+    };
     p->results.clear();
-    p->results.reserve(total);
+    p->results.reserve(itemCount);
 
     // --pbar: pin the bar at the bottom of stderr BEFORE anything else can
     // write there (the total is known up front, so 0/total draws even when
@@ -6348,14 +6683,25 @@ DWORD WINAPI runBatch(LPVOID param) {
     // the emitter doesn't add a blank line. Empty humanStderr emits nothing
     // -- the marker's message= already carries the concise error. Human
     // modes only; --json keeps the strict NDJSON event stream.
-    auto emitFailureDetail = [&](const CliResult& r) {
-        if (p->jsonProgress || r.success || r.humanStderr.empty()) return;
+    auto emitFailureDetail = [&](const CliResult& r, size_t displayIndex) {
+        if (r.success || r.humanStderr.empty()) return;
         std::string detail = r.humanStderr;
         while (!detail.empty() &&
                (detail.back() == '\n' || detail.back() == '\r')) {
             detail.pop_back();
         }
-        if (!detail.empty()) emitLine(detail);
+        if (detail.empty()) return;
+        if (p->jsonProgress) {
+            // Hidden workers must stay machine-readable even when the user
+            // selected human output. Carry the detail as an internal event;
+            // the supervisor renders or suppresses it according to the
+            // user-selected mode.
+            if (p->internalWorker) {
+                emitLine(batchItemDetailLine(displayIndex, total, detail));
+            }
+            return;
+        }
+        emitLine(detail);
     };
 
     // Sec. 7.1 diag: batch start record (doubles as the run header).
@@ -6401,7 +6747,7 @@ DWORD WINAPI runBatch(LPVOID param) {
             // client pairs each batch_item_completed with a started).
             if (p->jsonProgress) {
                 emitLine(batchItemStartedLine(
-                    op, index, total, item.typeStr, item.name,
+                    op, progressIndex(index), total, item.typeStr, item.name,
                     p->jsonProgress));
             }
             CliResult r;
@@ -6414,12 +6760,12 @@ DWORD WINAPI runBatch(LPVOID param) {
                 if (!r.success) bar.noteFailure();
                 bar.itemCompleted();
             }
-            emitLine(batchItemCompletedLine(op, index, total, r,
+            emitLine(batchItemCompletedLine(op, progressIndex(index), total, r,
                                             p->jsonProgress));
-            emitFailureDetail(r);
+            emitFailureDetail(r, progressIndex(index));
             p->results.push_back(std::move(r));
             attempted = index;
-            if (p->batchControl && index < total) {
+            if (p->batchControl && index < itemCount) {
                 std::string controlErr;
                 const BatchControlDecision decision =
                     readBatchControlDecisionBounded(
@@ -6434,7 +6780,7 @@ DWORD WINAPI runBatch(LPVOID param) {
                 }
             }
         }
-        for (size_t j = attempted; j < total; ++j) {
+        for (size_t j = attempted; j < itemCount; ++j) {
             p->results.push_back(cancelledBatchItemResult(op, p->items[j]));
         }
         p->exitCode = batchAggregateExitCode(/*batchStarted=*/true,
@@ -6446,7 +6792,7 @@ DWORD WINAPI runBatch(LPVOID param) {
         if (p->pbar) bar.finish();
         emitBatchProgress(batchCompletedLine(
             op, attempted, total, /*successes=*/0, /*failures=*/attempted,
-            /*notRun=*/total - attempted, cancelled, /*closeFailed=*/false,
+            /*notRun=*/itemCount - attempted, cancelled, /*closeFailed=*/false,
             p->exitCode, p->jsonProgress));
         tsdev_log_set_sink(nullptr);
         g_pbarLogTarget = nullptr;
@@ -6619,7 +6965,11 @@ DWORD WINAPI runBatch(LPVOID param) {
                 // aborted&&authorized / aborted arms below split them.
                 emitLine(whserverVasAbortLine(
                     whPid, vst, p->vasGuard.freeThresholdMB,
-                    p->vasGuard.largestThresholdMB, p->jsonProgress));
+                    p->vasGuard.largestThresholdMB,
+                    p->vasGuard.abortFreeMB,
+                    p->vasGuard.abortLargestFreeMB,
+                    p->jsonProgress,
+                    act == tsdev::VasGuardAction::AttemptRecycle));
                 aborted = true;
                 abortPid = whPid;
                 abortFreeMB = freeMB;
@@ -6686,6 +7036,7 @@ DWORD WINAPI runBatch(LPVOID param) {
         bq.resumeManifestDir = &p->resumeManifestDir;
         bq.results = &p->results;
         bq.jsonProgress = p->jsonProgress;
+        bq.internalWorker = p->internalWorker;
         bq.resultsEmitted = &p->resultsEmitted;
         bq.boundaryPrestaged = p->boundaryPrestaged;
         bq.prestagedManifestPath = &p->prestagedManifestPath;
@@ -6697,14 +7048,14 @@ DWORD WINAPI runBatch(LPVOID param) {
         // the 1-based resume boundary index, total, manifest path.
         emitLine(whserverRecycleEventLine(rec, p->jsonProgress,
                                           abortPid, abortFreeMB,
-                                          attempted + 1, total,
+                                          progressIndex(attempted) + 1, total,
                                           manifestPath));
         // Step 3b -- plain-English next step whenever the event can carry
         // the manifest path (write succeeded AND the path is ASCII): tell
         // a direct-CLI user the exact resubmission command. The Python
         // client resubmits automatically; it parses the event's manifest
         // member, not this line.
-        if (!manifestPath.empty()) {
+        if (!manifestPath.empty() && !p->internalWorker) {
             emitLine("tsdev_cli: to continue the remaining items, run: "
                      "tsdev_cli batch-" + op + " \"" + manifestPath +
                      "\"");
@@ -6720,9 +7071,9 @@ DWORD WINAPI runBatch(LPVOID param) {
         }
         emitBatchProgress(batchCompletedLine(
             op, attempted, total, successes, failures,
-            /*notRun=*/total - attempted, /*cancelled=*/false,
+            /*notRun=*/itemCount - attempted, /*cancelled=*/false,
             /*closeFailed=*/false, rec.exitCode, p->jsonProgress,
-            /*aborted=*/true, abortReason));
+            /*aborted=*/false));
         tsdev_log_set_sink(nullptr);
         g_pbarLogTarget = nullptr;
         std::fflush(stdout);
@@ -6808,7 +7159,7 @@ DWORD WINAPI runBatch(LPVOID param) {
         // client pairs each batch_item_completed with a started).
         if (p->jsonProgress) {
             emitLine(batchItemStartedLine(
-                op, index, total, item.typeStr, item.name,
+                op, progressIndex(index), total, item.typeStr, item.name,
                 p->jsonProgress));
         }
         // Sec. 7.1 diag: per-item start marker (item name + op). Pre-validated
@@ -6866,10 +7217,10 @@ DWORD WINAPI runBatch(LPVOID param) {
         // (the pinned bar is the only output); failures still emit the
         // BATCH FAILED marker plus the full humanStderr detail block.
         if (!p->pbar || !r.success) {
-            emitLine(batchItemCompletedLine(op, index, total, r,
+            emitLine(batchItemCompletedLine(op, progressIndex(index), total, r,
                                             p->jsonProgress));
         }
-        emitFailureDetail(r);
+        emitFailureDetail(r, progressIndex(index));
         p->results.push_back(std::move(r));
         attempted = index;
 
@@ -6877,7 +7228,7 @@ DWORD WINAPI runBatch(LPVOID param) {
         // exactly one decision. "cancel" stops before the next item; a
         // control-channel anomaly emits batch_control_error and also stops.
         // The last item never requests a decision.
-        if (p->batchControl && index < total) {
+        if (p->batchControl && index < itemCount) {
             std::string controlErr;
             const BatchControlDecision decision =
                 readBatchControlDecisionBounded(
@@ -6896,7 +7247,7 @@ DWORD WINAPI runBatch(LPVOID param) {
         // AFTER item N completes, BEFORE item N+1 is dispatched (in-flight
         // ops cannot be cancelled). Same shared check as the pre-flight; a
         // breach aborts loudly and breaks the loop.
-        if (p->vasGuard.enabled && index < total) {
+        if (p->vasGuard.enabled && index < itemCount) {
             vasGuardCheck();
             // Recycle trigger -- between-items site (design Sec. 1 row 2,
             // R1+R2): a breach here exits 18 + resume through the
@@ -6935,7 +7286,7 @@ DWORD WINAPI runBatch(LPVOID param) {
                     p->prestagedManifestPath = prestageRecycleBoundary(
                         op, p->items, attempted, needsSource,
                         p->resumeManifestDir, p->results, p->jsonProgress,
-                        emitLine, p->resultsEmitted);
+                        p->internalWorker, emitLine, p->resultsEmitted);
                     p->boundaryPrestaged = true;
                     rec = recycleDeferredResult(
                         [lib] { return lib->closeWarehouse(); },
@@ -6983,7 +7334,7 @@ DWORD WINAPI runBatch(LPVOID param) {
     // attempted: append exit-12 not-run markers so the emitted array stays
     // full length. Markers get no item events and no decision reads; the
     // abort marker message says WHY (guard abort vs cooperative cancel).
-    for (size_t j = attempted; j < total; ++j) {
+    for (size_t j = attempted; j < itemCount; ++j) {
         p->results.push_back(cancelledBatchItemResult(
             op, p->items[j],
             aborted ? abortMarkerMsg
@@ -7050,11 +7401,11 @@ DWORD WINAPI runBatch(LPVOID param) {
     // the whole report. In the non-pbar modes it always prints.
     if (p->pbar) bar.finish();
     const bool notClean = failures > 0 || cancelled || aborted ||
-                          closeFailed || (total - attempted) > 0;
+                          closeFailed || (itemCount - attempted) > 0;
     if (!p->pbar || notClean) {
         emitBatchProgress(batchCompletedLine(
             op, attempted, total, successes, failures,
-            /*notRun=*/total - attempted, cancelled, closeFailed,
+            /*notRun=*/itemCount - attempted, cancelled, closeFailed,
             p->exitCode, p->jsonProgress, aborted, abortReason));
     }
     tsdev_log_set_sink(nullptr);
@@ -7069,10 +7420,7 @@ DWORD WINAPI runBatch(LPVOID param) {
         // aggregate exit code -- never `delete lib`/ExitProcess into a
         // possibly-open warehouse. The code is the same value the normal
         // return would have produced (2/3/14 per batchAggregateExitCode).
-        if (p->jsonProgress) {
-            emitBatchOutput(p->results);
-            p->resultsEmitted = true;
-        }
+        emitBatchOutputBeforeTerminate(p);
         terminateSelfNoDetach(static_cast<unsigned>(p->exitCode));
     }
     return 0;
@@ -7082,10 +7430,20 @@ DWORD WINAPI runBatch(LPVOID param) {
 // by one newline). Reuses the same per-result schema as emitOutput's JSON
 // mode (TVS-D.2). stdout contains ONLY the JSON array; the library's stderr
 // diagnostic stays on stderr.
-void emitBatchOutput(const std::vector<CliResult>& results) {
+void emitBatchOutput(const std::vector<CliResult>& results,
+                     bool internalWorker) {
     ordered_json arr = ordered_json::array();
     for (const CliResult& r : results) {
-        arr.push_back(cliResultToJson(r));
+        ordered_json j = cliResultToJson(r);
+        if (internalWorker) {
+            // Internal transport only: component names/types are arbitrary
+            // ANSI byte strings, while the user-facing JSON fields are lossy
+            // (invalid UTF-8 becomes U+FFFD). Hex preserves identity exactly;
+            // the supervisor strips these members before merged output.
+            j["internal_type_hex"] = hexEncodeBytes(r.typeStr);
+            j["internal_name_hex"] = hexEncodeBytes(r.name);
+        }
+        arr.push_back(std::move(j));
     }
 
     const std::string s = arr.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
@@ -7104,7 +7462,10 @@ int runBatchAndEmit(const std::string& op, std::vector<BatchItem>& items,
                     bool batchControl, unsigned controlTimeoutSecs, bool pbar,
                     const VasGuardConfig& vasGuard,
                     const RecycleConfig& recycle,
-                    const std::string& resumeManifestDir) {
+                    const std::string& resumeManifestDir,
+                    size_t progressIndexOffset = 0,
+                    size_t progressTotalOverride = 0,
+                    bool internalWorker = false) {
     // Launch the batch on a 64 MB-stack worker thread (ONE TsDevLib instance).
     BatchParams params;
     params.op = op;
@@ -7117,6 +7478,9 @@ int runBatchAndEmit(const std::string& op, std::vector<BatchItem>& items,
     params.vasGuard = vasGuard;
     params.recycle = recycle;
     params.resumeManifestDir = resumeManifestDir;
+    params.progressIndexOffset = progressIndexOffset;
+    params.progressTotalOverride = progressTotalOverride;
+    params.internalWorker = internalWorker;
 
     HANDLE hThread = CreateThread(nullptr, 64 * 1024 * 1024,
                                   runBatch, &params, 0, nullptr);
@@ -7134,10 +7498,20 @@ int runBatchAndEmit(const std::string& op, std::vector<BatchItem>& items,
     // on the worker (Sec. 4.1 order: before `delete lib` / TerminateProcess),
     // so skip here to avoid a double-emit (params.resultsEmitted).
     if (jsonProgress && !params.resultsEmitted) {
-        emitBatchOutput(params.results);
+        emitBatchOutput(params.results, internalWorker);
     }
     return params.exitCode;
 }
+
+// The never-attached direct-batch supervisor is defined below (it needs the
+// process-spawn helpers); cmdBatch/cmdBatchDir dispatch into it after their
+// one input parse. Incomplete-type references are sufficient here.
+struct BatchSupervisorLaunchOptions;
+int runBatchSupervisor(const std::string& op,
+                       const std::vector<BatchItem>& items,
+                       bool jsonOutput, bool pbar,
+                       const BatchSupervisorLaunchOptions& opt,
+                       const std::string& resumeDirOverride = std::string());
 
 // Common batch command handler: parses the manifest, launches the worker,
 // emits the JSON array, returns the batch exit code.
@@ -7145,12 +7519,45 @@ int cmdBatch(const std::string& op, const std::string& manifestFile,
              bool useStdin, const wchar_t* tsPathOverride, bool jsonProgress,
              bool batchControl, unsigned controlTimeoutSecs, bool pbar,
              const VasGuardConfig& vasGuard,
-             const RecycleConfig& recycle) {
+             const RecycleConfig& recycle,
+             bool canonicalInput = false,
+             size_t progressIndexOffset = 0,
+             size_t progressTotalOverride = 0,
+             bool internalWorker = false,
+             const std::string* internalResumeDir = nullptr,
+             const BatchSupervisorLaunchOptions* supervisorOptions = nullptr) {
     const bool needsSource = (op == "insert" || op == "modify" || op == "upsert");
 
     // Parse the manifest on the main thread (before the worker).
     std::vector<BatchItem> items;
-    if (useStdin) {
+    if (canonicalInput) {
+        // Hidden worker mode: manifestFile is the supervisor's byte-exact
+        // canonical input, not user manifest text. It was already parsed and
+        // validated exactly once by the supervisor; this strict parse only
+        // reconstructs the same BatchItem objects.
+        std::string content;
+        std::string canonicalErr;
+        if (!readFile(manifestFile, content) ||
+            !parseCanonicalBatchInput(content, op, items, canonicalErr)) {
+            if (canonicalErr.empty()) {
+                canonicalErr = "failed to read canonical batch input \"" +
+                               manifestFile + "\"";
+            }
+            std::fprintf(stderr, "tsdev_cli: %s\n", canonicalErr.c_str());
+            return 1;
+        }
+        if (items.empty()) {
+            std::fprintf(stderr, "tsdev_cli: canonical batch input is empty\n");
+            return 1;
+        }
+        if (progressTotalOverride == 0 ||
+            progressIndexOffset >= progressTotalOverride ||
+            items.size() != progressTotalOverride - progressIndexOffset) {
+            std::fprintf(stderr,
+                "tsdev_cli: canonical batch input item count does not match the hidden progress window\n");
+            return 1;
+        }
+    } else if (useStdin) {
         // Read the manifest from stdin in BINARY mode (avoids CRLF/newline
         // translation on Windows). With --batch-progress-control stdin is
         // the control channel: the manifest is a framed
@@ -7206,7 +7613,7 @@ int cmdBatch(const std::string& op, const std::string& manifestFile,
     // cwd for --batch-stdin (no source manifest exists). An unresolvable
     // path leaves it empty -> the writer falls back to the cwd.
     std::string resumeDir;
-    {
+    if (!canonicalInput) {
         std::error_code ec;
         const std::filesystem::path base = useStdin
             ? std::filesystem::current_path(ec)
@@ -7226,9 +7633,19 @@ int cmdBatch(const std::string& op, const std::string& manifestFile,
             }
         }
     }
+    if (canonicalInput && internalResumeDir && !internalResumeDir->empty()) {
+        resumeDir = *internalResumeDir;
+    }
+    // Normal direct batches are supervised. --batch-progress-control and the
+    // hidden worker itself intentionally keep the in-process execution path.
+    if (!canonicalInput && !batchControl && supervisorOptions) {
+        return runBatchSupervisor(op, items, jsonProgress, pbar,
+                                  *supervisorOptions, resumeDir);
+    }
     return runBatchAndEmit(op, items, tsPathOverride, jsonProgress,
                            batchControl, controlTimeoutSecs, pbar, vasGuard,
-                           recycle, resumeDir);
+                           recycle, resumeDir, progressIndexOffset,
+                           progressTotalOverride, internalWorker);
 }
 
 // --- TVS-I.2: directory batch mode -------------------------------------------
@@ -7404,7 +7821,8 @@ int cmdBatchDir(const std::string& op, int type, const std::string& typeStr,
                 const wchar_t* tsPath, bool jsonProgress, bool batchControl,
                 unsigned controlTimeoutSecs, bool pbar,
                 const VasGuardConfig& vasGuard,
-                const RecycleConfig& recycle) {
+                const RecycleConfig& recycle,
+                const BatchSupervisorLaunchOptions* supervisorOptions = nullptr) {
     // Validate type (unknown -> exit 2, matching existing pattern).
     ComponentType ctype;
     if (!parseType(typeStr, ctype)) {
@@ -7450,9 +7868,1001 @@ int cmdBatchDir(const std::string& op, int type, const std::string& typeStr,
     // Resume-manifest directory (Sec. 4.1): the scanned directory -- the
     // manifest file's ".manifest" extension is outside the default
     // {".el", ".txt"} scan set, so it cannot re-enter a later dir batch.
+    if (!batchControl && supervisorOptions) {
+        return runBatchSupervisor(op, items, jsonProgress, pbar,
+                                  *supervisorOptions, dirPath);
+    }
     return runBatchAndEmit(op, items, tsPath, jsonProgress, batchControl,
                            controlTimeoutSecs, pbar, vasGuard, recycle,
                            dirPath);
+}
+
+// --- Direct-batch never-attached supervisor ----------------------------------
+//
+// A direct batch is orchestrated by the initial process, which never constructs
+// TsDevLib. It canonicalizes user input once, launches hidden same-binary
+// workers, merges their per-segment result arrays, and continues an exit-18
+// boundary in a fresh worker (bounded at three continuations). The worker is
+// the only process that may attach to the warehouse; the supervisor only
+// parses input, starts/reaps child processes, and renders output.
+//
+// --batch-progress-control deliberately stays on the legacy in-process path:
+// its stdin decision stream belongs to the process reading it and cannot be
+// replayed through stdio buffering. That combination already refuses Full
+// recycle authorization or suppresses RescueOnly, so no resumable recycle
+// boundary can arise there and no control channel is stranded.
+
+const size_t kMaxBatchRecycleContinuations = 3;
+
+// Parse the hidden worker's stdout results array. The internal contract is
+// stricter than the user-facing one: every worker must emit exactly one array
+// with one object per item in its assigned segment.
+bool parseWorkerResultArray(const std::string& stdoutText,
+                            size_t expectedCount,
+                            std::vector<ordered_json>& out,
+                            std::string& err) {
+    ordered_json arr;
+    try {
+        arr = ordered_json::parse(stdoutText);
+    } catch (const std::exception& e) {
+        err = std::string("hidden batch worker emitted invalid JSON on stdout: ") +
+              e.what();
+        return false;
+    }
+    if (!arr.is_array()) {
+        err = "hidden batch worker stdout is not a results array";
+        return false;
+    }
+    if (arr.size() != expectedCount) {
+        err = "hidden batch worker emitted " + std::to_string(arr.size()) +
+              " results for " + std::to_string(expectedCount) +
+              " assigned items";
+        return false;
+    }
+    out.clear();
+    for (const ordered_json& r : arr) {
+        if (!r.is_object() || !r.contains("exit_code") ||
+            !r["exit_code"].is_number_integer() ||
+            !r.contains("success") || !r["success"].is_boolean()) {
+            err = "hidden batch worker emitted a malformed result object";
+            return false;
+        }
+        out.push_back(r);
+    }
+    return true;
+}
+
+// Fail closed if a worker result identifies a different item than the one
+// assigned at that segment offset. The internal worker contract carries
+// lossless hex identity fields because the user-facing JSON strings replace
+// invalid UTF-8 with U+FFFD; both fields are required and byte-exact.
+bool validateWorkerResultIdentity(const std::vector<ordered_json>& results,
+                                  const std::vector<BatchItem>& items,
+                                  size_t firstIndex,
+                                  std::string& err) {
+    for (size_t i = 0; i < results.size(); ++i) {
+        if (firstIndex + i >= items.size()) {
+            err = "hidden batch worker result index is outside the batch";
+            return false;
+        }
+        const ordered_json& r = results[i];
+        const BatchItem& expected = items[firstIndex + i];
+        const size_t logicalIndex = firstIndex + i + 1;
+        for (const char* key : {"internal_name_hex", "internal_type_hex"}) {
+            if (!r.contains(key) || !r[key].is_string()) {
+                err = std::string("hidden batch worker result is missing ") +
+                      key + " at logical item " + std::to_string(logicalIndex);
+                return false;
+            }
+            std::string actual;
+            if (!hexDecodeBytes(r[key].get<std::string>(), actual)) {
+                err = std::string("hidden batch worker result has malformed ") +
+                      key + " at logical item " + std::to_string(logicalIndex);
+                return false;
+            }
+            const std::string& wanted =
+                key[9] == 'n' ? expected.name : expected.typeStr;
+            if (actual != wanted) {
+                err = std::string("hidden batch worker result identity mismatch in ") +
+                      key + " at logical item " + std::to_string(logicalIndex);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// First not-run marker in a worker result array. Exit 12 is marker-exclusive
+// in batch results, so this is the authoritative recycle split point.
+size_t firstNotRunMarkerIndex(const std::vector<ordered_json>& results) {
+    for (size_t i = 0; i < results.size(); ++i) {
+        if (results[i]["exit_code"].get<int>() == 12) return i;
+    }
+    return results.size();
+}
+
+// Internal worker invariant: after the first not-run marker every remaining
+// item must itself be a not-run marker. A successful/failed op result there
+// would mean execution continued past a recycle/cancellation boundary.
+bool validateNoSuccessfulResultsAfterFirstNotRun(
+        const std::vector<ordered_json>& results) {
+    const size_t first = firstNotRunMarkerIndex(results);
+    for (size_t i = first; i < results.size(); ++i) {
+        if (results[i]["exit_code"].get<int>() != 12) return false;
+    }
+    return true;
+}
+
+void rewriteJsonNotRunMarkers(std::vector<ordered_json>& results,
+                              const std::string& message) {
+    for (ordered_json& r : results) {
+        if (!r.is_object() || !r.contains("exit_code") ||
+            !r["exit_code"].is_number_integer() ||
+            r["exit_code"].get<int>() != 12) {
+            continue;
+        }
+        if (!r.contains("error") || !r["error"].is_object()) {
+            r["error"] = ordered_json::object();
+            r["error"]["code"] = "cancelled";
+        }
+        r["error"]["message"] = message;
+    }
+}
+
+std::string recycleBoundMarkerMessageSupervisor(size_t maxRecycles) {
+    return "Batch stopped after " + std::to_string(maxRecycles) +
+           " WHServer recycle(s) before this item was attempted";
+}
+
+std::string manifestPathSuffixSupervisor(const std::string& path) {
+    return path.empty() ? std::string()
+                        : " (resume manifest: " + path + ")";
+}
+
+// The worker's exit describes only its segment. For ordinary terminal exits
+// fold earlier segment failures into the logical batch result; recycle,
+// abort, cancellation, watchdog, and failure-to-launch codes pass through.
+int supervisedBatchFinalExitCode(int terminalWorkerExit,
+                                 const std::vector<ordered_json>& merged) {
+    if (terminalWorkerExit != 0 && terminalWorkerExit != 2) {
+        return terminalWorkerExit;
+    }
+    for (const ordered_json& r : merged) {
+        if (!r["success"].get<bool>()) return 2;
+    }
+    return 0;
+}
+
+void emitMergedBatchOutput(const std::vector<ordered_json>& merged) {
+    ordered_json arr = ordered_json::array();
+    for (const ordered_json& r : merged) {
+        ordered_json clean = r;
+        clean.erase("internal_type_hex");
+        clean.erase("internal_name_hex");
+        arr.push_back(std::move(clean));
+    }
+    const std::string s = arr.dump(-1, ' ', false,
+        nlohmann::json::error_handler_t::replace);
+    std::fwrite(s.c_str(), 1, s.size(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+// Numeric/string extraction for internally generated NDJSON. The producer is
+// the same binary; malformed lines are treated as plain diagnostics rather
+// than trusted as events.
+uint64_t jsonU64Or(const ordered_json& j, const char* key, uint64_t fallback = 0) {
+    if (!j.contains(key) || !j[key].is_number()) return fallback;
+    return j[key].get<uint64_t>();
+}
+
+std::string jsonStringOr(const ordered_json& j, const char* key) {
+    if (!j.contains(key) || !j[key].is_string()) return std::string();
+    return j[key].get<std::string>();
+}
+
+// Renders/consumes hidden-worker NDJSON for the user-selected output mode.
+// Item indexes already carry the logical-batch offset, so events can be
+// forwarded byte-for-byte in --json mode. batch_completed is always consumed:
+// the supervisor synthesizes exactly one logical summary after merging.
+struct BatchSupervisorProgress {
+    BatchSupervisorProgress(const std::string& op_, size_t total_,
+                            bool jsonOutput_, bool pbar_)
+        : op(op_), total(total_), jsonOutput(jsonOutput_), pbar(pbar_),
+          bar(op_, total_) {}
+
+    void emitHuman(const std::string& line) {
+        if (pbar) bar.eventLine(line);
+        else      emitBatchProgress(line);
+    }
+
+    void emitPlainLine(const std::string& line) {
+        if (jsonOutput) emitBatchProgress(line);
+        else            emitHuman(line);
+    }
+
+    void start() {
+        if (pbar && !barStarted) {
+            barStarted = true;
+            bar.start();
+        }
+    }
+
+    void finish() {
+        if (pbar && barStarted && !barFinished) {
+            bar.finish();
+            barFinished = true;
+        }
+    }
+
+    void handleLine(const std::string& line) {
+        ordered_json j;
+        bool parsed = false;
+        if (!line.empty() && line[0] == '{') {
+            try {
+                j = ordered_json::parse(line);
+                parsed = j.is_object() && j.contains("event") &&
+                         j["event"].is_string();
+            } catch (const std::exception&) {
+                parsed = false;
+            }
+        }
+        if (!parsed) {
+            emitPlainLine(line);
+            return;
+        }
+        const std::string event = j["event"].get<std::string>();
+
+        if (event == "batch_completed") {
+            // Consume every segment summary. Preserve only terminal context
+            // flags; counters are recomputed over the merged logical array.
+            closeFailed = j.contains("close_failed") &&
+                          j["close_failed"].is_boolean() &&
+                          j["close_failed"].get<bool>();
+            cancelled = j.contains("cancelled") &&
+                        j["cancelled"].is_boolean() &&
+                        j["cancelled"].get<bool>();
+            aborted = j.contains("aborted") && j["aborted"].is_boolean() &&
+                      j["aborted"].get<bool>();
+            abortReason = jsonStringOr(j, "abort_reason");
+            return;
+        }
+        if (event == "batch_item_detail") {
+            if (!jsonOutput) {
+                const std::string detail = jsonStringOr(j, "detail");
+                if (!detail.empty()) emitHuman(detail);
+            }
+            return;
+        }
+        if (event == "batch_item_started") {
+            if (jsonOutput) {
+                emitBatchProgress(line);
+            } else if (pbar) {
+                bar.itemStarted(jsonStringOr(j, "type"), jsonStringOr(j, "name"));
+            }
+            return;
+        }
+        if (event == "batch_item_completed") {
+            if (jsonOutput) {
+                emitBatchProgress(line);
+                return;
+            }
+            CliResult r;
+            r.op = op;
+            r.typeStr = jsonStringOr(j, "type");
+            r.name = jsonStringOr(j, "name");
+            r.success = j.contains("success") && j["success"].is_boolean() &&
+                        j["success"].get<bool>();
+            r.exitCode = static_cast<int>(jsonU64Or(j, "exit_code"));
+            if (j.contains("result") && j["result"].is_object() &&
+                j["result"].contains("error") &&
+                j["result"]["error"].is_object()) {
+                r.errorMessage = jsonStringOr(j["result"]["error"], "message");
+            }
+            const size_t index = static_cast<size_t>(jsonU64Or(j, "index"));
+            const size_t eventTotal = static_cast<size_t>(jsonU64Or(j, "total", total));
+            if (pbar) {
+                if (!r.success) bar.noteFailure();
+                bar.itemCompleted();
+                if (!r.success) {
+                    emitHuman(batchItemCompletedLine(op, index, eventTotal, r,
+                                                     /*jsonOutput=*/false));
+                }
+            } else {
+                emitHuman(batchItemCompletedLine(op, index, eventTotal, r,
+                                                 /*jsonOutput=*/false));
+            }
+            return;
+        }
+        if (event == "whserver_recycled" ||
+            event == "whserver_recycle_refused") {
+            const std::string manifest = jsonStringOr(j, "manifest");
+            if (!manifest.empty()) recycleManifestPath = manifest;
+            if (jsonOutput) {
+                emitBatchProgress(line);
+                return;
+            }
+            tsdev::RecycleResult rec;
+            const int exitCode = static_cast<int>(jsonU64Or(j, "exit_code"));
+            rec.outcome = exitCode == 18 ? tsdev::RecycleOutcome::Recycled
+                                         : tsdev::RecycleOutcome::RefuseCensus;
+            rec.exitCode = exitCode;
+            rec.reason = jsonStringOr(j, "reason");
+            rec.detail = jsonStringOr(j, "detail");
+            emitHuman(whserverRecycleEventLine(
+                rec, /*jsonOutput=*/false,
+                static_cast<DWORD>(jsonU64Or(j, "pid")),
+                jsonU64Or(j, "free_mb"),
+                static_cast<size_t>(jsonU64Or(j, "index")),
+                static_cast<size_t>(jsonU64Or(j, "total")),
+                manifest, /*detailAlreadyRendered=*/true));
+            return;
+        }
+        if (event == "batch_aborted") {
+            if (jsonOutput) {
+                emitBatchProgress(line);
+                return;
+            }
+            if (jsonStringOr(j, "reason") == "whserver_zombie") {
+                emitHuman(whserverZombieAbortLine(
+                    static_cast<DWORD>(jsonU64Or(j, "pid")), false));
+                return;
+            }
+            tsdev::WhVasStats st;
+            st.totalFreeBytes = jsonU64Or(j, "free_mb") * 1024 * 1024;
+            st.largestFreeBlockBytes =
+                jsonU64Or(j, "largest_free_mb") * 1024 * 1024;
+            emitHuman(whserverVasAbortLine(
+                static_cast<DWORD>(jsonU64Or(j, "pid")), st,
+                static_cast<unsigned>(jsonU64Or(j, "threshold_free_mb")),
+                static_cast<unsigned>(jsonU64Or(j, "threshold_largest_mb")),
+                static_cast<unsigned>(jsonU64Or(j, "abort_free_mb")),
+                static_cast<unsigned>(jsonU64Or(j, "abort_largest_free_mb")),
+                false, jsonStringOr(j, "action") == "recycle"));
+            return;
+        }
+        if (event == "whserver_vas_measure_failed") {
+            if (jsonOutput) emitBatchProgress(line);
+            else emitHuman(whserverVasMeasureFailedLine(
+                static_cast<DWORD>(jsonU64Or(j, "pid")), false));
+            return;
+        }
+        if (event == "whserver_enum_failed" ||
+            event == "crashreport_enum_failed") {
+            if (jsonOutput) emitBatchProgress(line);
+            else emitHuman(whserverEnumFailedLine(
+                event == "whserver_enum_failed" ? "whserver" : "crashreport",
+                false));
+            return;
+        }
+        if (event == "whserver_vas_continue") {
+            if (jsonOutput) {
+                emitBatchProgress(line);
+                return;
+            }
+            const std::string causeName = jsonStringOr(j, "cause");
+            const VasContinueCause cause =
+                causeName == "foreign_clients" ? VasContinueCause::ForeignClients
+                : causeName == "census_lock"   ? VasContinueCause::CensusLock
+                                               : VasContinueCause::NotAuthorized;
+            emitHuman(whserverVasContinueLine(
+                static_cast<DWORD>(jsonU64Or(j, "pid")),
+                jsonU64Or(j, "free_mb"), jsonU64Or(j, "largest_free_mb"),
+                static_cast<unsigned>(jsonU64Or(j, "trigger_free_mb", 256)),
+                cause, false));
+            return;
+        }
+        if (event == "batch_control_error") {
+            if (jsonOutput) emitBatchProgress(line);
+            else emitHuman(batchControlErrorLine(jsonStringOr(j, "message"),
+                                                 false));
+            return;
+        }
+
+        // Unknown same-version events should not occur. Forward them rather
+        // than dropping a diagnostic; in human mode this is deliberately raw
+        // but truthful and confined to an impossible internal-protocol case.
+        emitPlainLine(line);
+    }
+
+    std::string op;
+    size_t total = 0;
+    bool jsonOutput = false;
+    bool pbar = false;
+    bool closeFailed = false;
+    bool cancelled = false;
+    bool aborted = false;
+    std::string abortReason;
+    std::string recycleManifestPath;
+    PbarRenderer bar;
+    bool barStarted = false;
+    bool barFinished = false;
+};
+
+// Asynchronous pipe capture. stderr is split into complete lines as it arrives
+// so progress stays live; stdout is accumulated intact for the worker result
+// array. Handles owned by the capture are closed by the pump thread.
+struct PipeCapture {
+    HANDLE readHandle = nullptr;
+    HANDLE thread = nullptr;
+    bool splitLines = false;
+    std::string data;
+    std::string pendingLine;
+    std::function<void(const std::string&)> lineCallback;
+};
+
+unsigned __stdcall pipeCaptureProc(void* arg) {
+    PipeCapture* cap = static_cast<PipeCapture*>(arg);
+    char buf[4096];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(cap->readHandle, buf, sizeof(buf), &n, nullptr) || n == 0) {
+            break;
+        }
+        cap->data.append(buf, n);
+        if (cap->splitLines) {
+            cap->pendingLine.append(buf, n);
+            size_t pos = 0;
+            while ((pos = cap->pendingLine.find('\n')) != std::string::npos) {
+                std::string line = cap->pendingLine.substr(0, pos);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                cap->pendingLine.erase(0, pos + 1);
+                if (!line.empty() && cap->lineCallback) cap->lineCallback(line);
+            }
+        }
+    }
+    if (cap->splitLines && !cap->pendingLine.empty()) {
+        if (cap->pendingLine.back() == '\r') cap->pendingLine.pop_back();
+        if (!cap->pendingLine.empty() && cap->lineCallback) {
+            cap->lineCallback(cap->pendingLine);
+        }
+        cap->pendingLine.clear();
+    }
+    CloseHandle(cap->readHandle);
+    cap->readHandle = nullptr;
+    return 0;
+}
+
+bool startPipeCapture(PipeCapture& cap, HANDLE readHandle, bool splitLines,
+                      std::function<void(const std::string&)> cb) {
+    cap.readHandle = readHandle;
+    cap.splitLines = splitLines;
+    cap.lineCallback = std::move(cb);
+    uintptr_t th = _beginthreadex(nullptr, 0, pipeCaptureProc, &cap, 0, nullptr);
+    if (th == 0) {
+        cap.readHandle = nullptr;
+        cap.lineCallback = nullptr;
+        return false;
+    }
+    cap.thread = reinterpret_cast<HANDLE>(th);
+    return true;
+}
+
+void finishPipeCapture(PipeCapture& cap) {
+    if (cap.thread) {
+        WaitForSingleObject(cap.thread, INFINITE);
+        CloseHandle(cap.thread);
+        cap.thread = nullptr;
+    }
+}
+
+struct BatchWorkerProcessResult {
+    bool started = false;
+    DWORD exitCode = 1;
+    std::string stdoutText;
+    std::string error;
+};
+
+std::string quoteCommandLineArg(const std::string& arg) {
+    if (arg.find_first_of(" \t\"") == std::string::npos) return arg;
+    std::string out = "\"";
+    size_t slashes = 0;
+    for (char c : arg) {
+        if (c == '\\') {
+            ++slashes;
+        } else if (c == '\"') {
+            out.append(slashes * 2 + 1, '\\');
+            out.push_back('\"');
+            slashes = 0;
+        } else {
+            out.append(slashes, '\\');
+            slashes = 0;
+            out.push_back(c);
+        }
+    }
+    out.append(slashes * 2, '\\');
+    out.push_back('\"');
+    return out;
+}
+
+struct BatchSupervisorLaunchOptions {
+    const char* tsPathOverride = nullptr;
+    const char* logFileArg = nullptr;
+    int verboseCount = 0;
+    bool traverse = false;
+    unsigned dispatchTimeoutSecs = 30;
+    std::string resumeManifestDir;
+    VasGuardConfig vasGuard;
+    RecycleConfig recycle;
+};
+
+// Build the hidden worker invocation. The input is always the canonical
+// segment file, so original user-input transport (manifest path/stdin/dir) is
+// intentionally absent and cannot be replayed inconsistently.
+bool buildBatchWorkerCommand(const std::string& op,
+                             const std::string& inputPath,
+                             size_t indexOffset, size_t total,
+                             const BatchSupervisorLaunchOptions& opt,
+                             std::string& commandLine,
+                             std::string& err) {
+    char exePath[MAX_PATH * 4] = {};
+    DWORD n = GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
+    if (n == 0 || n >= sizeof(exePath)) {
+        err = "failed to resolve tsdev_cli executable path";
+        return false;
+    }
+    commandLine = quoteCommandLineArg(exePath) + " batch-" + op +
+                  " --internal-batch-input " + quoteCommandLineArg(inputPath) +
+                  " --internal-batch-index " + std::to_string(indexOffset) +
+                  " --internal-batch-total " + std::to_string(total) +
+                  " --json --suppress-cache-backup";
+    if (opt.tsPathOverride) {
+        commandLine += " --ts-path ";
+        commandLine += quoteCommandLineArg(opt.tsPathOverride);
+    }
+    if (opt.logFileArg) {
+        commandLine += " --log-file ";
+        commandLine += quoteCommandLineArg(opt.logFileArg);
+    }
+    for (int i = 0; i < opt.verboseCount; ++i) commandLine += " -v";
+    if (opt.traverse) commandLine += " --traverse-strategy-dependents";
+    commandLine += " --dispatch-timeout-secs " +
+                   std::to_string(opt.dispatchTimeoutSecs);
+    const VasGuardConfig& vg = opt.vasGuard;
+    if (!vg.enabled) {
+        commandLine += " --no-whserver-vas-guard";
+    } else {
+        // Pass the fully resolved values even when they equal the compiled
+        // defaults: an explicit default-valued user flag must continue to
+        // beat a contrary TSDEV_WHSERVER_* env mirror inside the worker.
+        commandLine += " --whserver-free-mb " +
+                       std::to_string(vg.freeThresholdMB);
+        commandLine += " --whserver-largest-free-mb " +
+                       std::to_string(vg.largestThresholdMB);
+        commandLine += " --whserver-abort-free-mb " +
+                       std::to_string(vg.abortFreeMB);
+        commandLine += " --whserver-abort-largest-free-mb " +
+                       std::to_string(vg.abortLargestFreeMB);
+    }
+    switch (opt.recycle.mode) {
+        case RecycleMode::Full:
+            commandLine += " --recycle-whserver";
+            break;
+        case RecycleMode::Off:
+            commandLine += " --no-recycle-whserver";
+            break;
+        case RecycleMode::RescueOnly:
+            break;
+    }
+    if (!opt.resumeManifestDir.empty()) {
+        commandLine += " --internal-batch-resume-dir ";
+        commandLine += quoteCommandLineArg(opt.resumeManifestDir);
+    }
+    return true;
+}
+
+// Launch one hidden worker and wait for natural process exit only. This is a
+// hard lock lifecycle rule: the supervisor must never call TerminateProcess on
+// a warehouse-attached worker because graceful teardown is the only path that
+// releases WHServer's per-process lock contribution.
+BatchWorkerProcessResult runBatchWorkerProcess(
+        const std::string& commandLine,
+        const std::function<void(const std::string&)>& stderrLineCallback) {
+    BatchWorkerProcessResult result;
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE outRead = nullptr, outWrite = nullptr;
+    HANDLE errRead = nullptr, errWrite = nullptr;
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0) ||
+        !CreatePipe(&errRead, &errWrite, &sa, 0)) {
+        result.error = "failed to create worker pipes";
+        if (outRead) CloseHandle(outRead);
+        if (outWrite) CloseHandle(outWrite);
+        if (errRead) CloseHandle(errRead);
+        if (errWrite) CloseHandle(errWrite);
+        return result;
+    }
+    // Only the child-side write handles are inherited. Keeping the parent read
+    // handles non-inheritable prevents a future child from holding them open.
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+
+    PipeCapture outCap, errCap;
+    if (!startPipeCapture(outCap, outRead, false, nullptr)) {
+        CloseHandle(outRead);
+        CloseHandle(outWrite);
+        CloseHandle(errRead);
+        CloseHandle(errWrite);
+        result.error = "failed to start worker stdout capture";
+        return result;
+    }
+    if (!startPipeCapture(errCap, errRead, true, stderrLineCallback)) {
+        CloseHandle(errRead);
+        CloseHandle(outWrite);
+        CloseHandle(errWrite);
+        finishPipeCapture(outCap);
+        result.error = "failed to start worker stderr capture";
+        return result;
+    }
+
+    HANDLE nul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (nul == INVALID_HANDLE_VALUE) {
+        CloseHandle(outWrite);
+        CloseHandle(errWrite);
+        finishPipeCapture(outCap);
+        finishPipeCapture(errCap);
+        result.error = "failed to open NUL for worker stdin";
+        return result;
+    }
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul;
+    si.hStdOutput = outWrite;
+    si.hStdError = errWrite;
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutableCmd(commandLine.begin(), commandLine.end());
+    mutableCmd.push_back('\0');
+    BOOL created = CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr,
+                                  TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                  &si, &pi);
+    CloseHandle(nul);
+    CloseHandle(outWrite);
+    CloseHandle(errWrite);
+    if (!created) {
+        finishPipeCapture(outCap);
+        finishPipeCapture(errCap);
+        result.error = "failed to launch hidden batch worker (error " +
+                       std::to_string(GetLastError()) + ")";
+        return result;
+    }
+
+    result.started = true;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    if (GetExitCodeProcess(pi.hProcess, &code)) result.exitCode = code;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    finishPipeCapture(outCap);
+    finishPipeCapture(errCap);
+    result.stdoutText = outCap.data;
+    return result;
+}
+
+bool createBatchSupervisorTempDir(std::string& outDir) {
+    char tempPath[MAX_PATH] = {};
+    DWORD n = GetTempPathA(MAX_PATH, tempPath);
+    if (n == 0 || n >= MAX_PATH) return false;
+    static volatile LONG counter = 0;
+    const LONG seq = InterlockedIncrement(&counter);
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        std::string dir = std::string(tempPath) + "tsdev_batch_supervisor_" +
+            std::to_string(GetCurrentProcessId()) + "_" +
+            std::to_string(GetTickCount64()) + "_" +
+            std::to_string(seq + attempt);
+        std::error_code ec;
+        if (std::filesystem::create_directories(dir, ec)) {
+            outDir = dir;
+            return true;
+        }
+    }
+    return false;
+}
+
+void removeBatchSupervisorTempDir(const std::string& dir) {
+    if (dir.empty()) return;
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+void removeFileBestEffort(const std::string& path) {
+    if (path.empty()) return;
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+// Emit exactly one logical batch summary after all worker segments have been
+// merged. Counters are recomputed from the full array; the aborted flag and
+// its context come only from the terminal worker.
+void emitSupervisedBatchCompleted(const std::string& op,
+                                  const std::vector<ordered_json>& merged,
+                                  int finalExitCode,
+                                  bool jsonOutput,
+                                  bool cancelled,
+                                  bool aborted,
+                                  const std::string& abortReason,
+                                  bool closeFailed,
+                                  bool suppressWhenClean = false) {
+    size_t succeeded = 0, failed = 0, notRun = 0;
+    for (const ordered_json& r : merged) {
+        if (r["exit_code"].get<int>() == 12) {
+            ++notRun;
+        } else if (r["success"].get<bool>()) {
+            ++succeeded;
+        } else {
+            ++failed;
+        }
+    }
+    const bool notClean = failed > 0 || cancelled || aborted || closeFailed ||
+                          notRun > 0 || finalExitCode != 0;
+    if (suppressWhenClean && !notClean) return;
+    emitBatchProgress(batchCompletedLine(
+        op, merged.size() - notRun, merged.size(), succeeded, failed,
+        notRun, cancelled, closeFailed, finalExitCode, jsonOutput,
+        aborted, abortReason));
+}
+
+// Orchestrate one logical direct batch. `items` is the complete original
+// item vector in user order. Each worker receives a byte-exact canonical
+// serialization of only its remaining slice, while progress index/total are
+// logical-batch values. Intermediate exit-18 marker tails are authoritative
+// split metadata and are discarded only when that exact tail is handed to the
+// next worker; terminal tails are retained and rewritten to the truthful
+// bounded/manual-resume reason.
+int runBatchSupervisor(const std::string& op,
+                       const std::vector<BatchItem>& items,
+                       bool jsonOutput, bool pbar,
+                       const BatchSupervisorLaunchOptions& opt,
+                       const std::string& resumeDirOverride) {
+    const size_t total = items.size();
+    if (total == 0) return 1;
+
+    std::string tempDir;
+    if (!createBatchSupervisorTempDir(tempDir)) {
+        std::fprintf(stderr,
+            "tsdev_cli: ERROR -- failed to create a temporary batch input directory\n");
+        return 1;
+    }
+
+    BatchSupervisorProgress progress(op, total, jsonOutput, pbar);
+    progress.start();
+
+    BatchSupervisorLaunchOptions launchOpt = opt;
+    if (!resumeDirOverride.empty()) {
+        launchOpt.resumeManifestDir = resumeDirOverride;
+    }
+
+    std::vector<ordered_json> merged;
+    merged.reserve(total);
+    size_t segmentStart = 0;
+    size_t continuations = 0;
+    int terminalWorkerExit = 1;
+    bool terminal = false;
+    std::string continuationSetupManifest;
+    bool continuationSetupPending = false;
+    std::vector<std::string> obsoleteManifests;
+
+    // A continuation launch/setup failure happens AFTER the prior worker has
+    // already exited 18 gracefully. The logical batch must still produce one
+    // full-length array: keep every completed prefix result and mark the
+    // exact unlaunched tail as not-run, with the still-valid resume manifest
+    // in the message/manual command. Exit 10 is the existing worker/thread
+    // failure-to-launch class; no warehouse worker existed for this tail.
+    auto finishContinuationSetupFailure = [&]() -> int {
+        const std::string suffix =
+            manifestPathSuffixSupervisor(continuationSetupManifest);
+        const std::string marker =
+            "Batch stopped because the continuation worker could not be "
+            "launched before this item was attempted" + suffix;
+        for (size_t i = segmentStart; i < total; ++i) {
+            merged.push_back(cliResultToJson(cancelledBatchItemResult(
+                op, items[i], marker)));
+        }
+        if (jsonOutput) emitMergedBatchOutput(merged);
+        if (!continuationSetupManifest.empty()) {
+            progress.emitPlainLine(
+                "tsdev_cli: automatic continuation failed; to continue the remaining items, run: tsdev_cli batch-" +
+                op + " \"" + continuationSetupManifest + "\"");
+        }
+        progress.finish();
+        emitSupervisedBatchCompleted(op, merged, 10, jsonOutput,
+                                     /*cancelled=*/false, /*aborted=*/false,
+                                     std::string(), /*closeFailed=*/false,
+                                     pbar);
+        removeBatchSupervisorTempDir(tempDir);
+        return 10;
+    };
+
+    while (!terminal) {
+        const size_t segmentCount = total - segmentStart;
+        const std::string inputPath = tempDir + "\\segment_" +
+                                      std::to_string(segmentStart) + ".txt";
+        std::string canonicalWriteErr;
+        if (!writeCanonicalBatchInput(inputPath, op, items, segmentStart,
+                                      canonicalWriteErr)) {
+            progress.emitPlainLine("tsdev_cli: ERROR -- " + canonicalWriteErr);
+            if (continuationSetupPending) {
+                return finishContinuationSetupFailure();
+            }
+            progress.finish();
+            removeBatchSupervisorTempDir(tempDir);
+            return 1;
+        }
+
+        std::string commandLine, commandErr;
+        if (!buildBatchWorkerCommand(op, inputPath, segmentStart, total, launchOpt,
+                                     commandLine, commandErr)) {
+            progress.emitPlainLine("tsdev_cli: ERROR -- " + commandErr);
+            if (continuationSetupPending) {
+                return finishContinuationSetupFailure();
+            }
+            progress.finish();
+            removeBatchSupervisorTempDir(tempDir);
+            return 1;
+        }
+
+        BatchWorkerProcessResult worker = runBatchWorkerProcess(
+            commandLine,
+            [&progress](const std::string& line) { progress.handleLine(line); });
+        if (!worker.started) {
+            progress.emitPlainLine("tsdev_cli: ERROR -- " + worker.error);
+            if (continuationSetupPending) {
+                return finishContinuationSetupFailure();
+            }
+            progress.finish();
+            removeBatchSupervisorTempDir(tempDir);
+            return 1;
+        }
+        continuationSetupPending = false;
+        continuationSetupManifest.clear();
+        terminalWorkerExit = static_cast<int>(worker.exitCode);
+
+        std::vector<ordered_json> segmentResults;
+        std::string parseErr;
+        if (!parseWorkerResultArray(worker.stdoutText, segmentCount,
+                                    segmentResults, parseErr)) {
+            progress.emitPlainLine("tsdev_cli: ERROR -- " + parseErr);
+            progress.emitPlainLine(
+                "tsdev_cli: temporary batch input retained at " + tempDir);
+            progress.finish();
+            return terminalWorkerExit != 0 ? terminalWorkerExit : 1;
+        }
+        if (!validateWorkerResultIdentity(segmentResults, items, segmentStart,
+                                          parseErr)) {
+            progress.emitPlainLine("tsdev_cli: ERROR -- " + parseErr);
+            progress.emitPlainLine(
+                "tsdev_cli: temporary batch input retained at " + tempDir);
+            progress.finish();
+            return terminalWorkerExit != 0 ? terminalWorkerExit : 1;
+        }
+        if (!validateNoSuccessfulResultsAfterFirstNotRun(segmentResults)) {
+            progress.emitPlainLine(
+                "tsdev_cli: ERROR -- hidden batch worker emitted results after a not-run marker");
+            progress.emitPlainLine(
+                "tsdev_cli: temporary batch input retained at " + tempDir);
+            progress.finish();
+            return terminalWorkerExit != 0 ? terminalWorkerExit : 1;
+        }
+
+        if (terminalWorkerExit == 18) {
+            const size_t boundary = firstNotRunMarkerIndex(segmentResults);
+            if (boundary >= segmentResults.size()) {
+                progress.emitPlainLine(
+                    "tsdev_cli: ERROR -- hidden batch worker exited 18 without a not-run tail");
+                progress.emitPlainLine(
+                    "tsdev_cli: temporary batch input retained at " + tempDir);
+                progress.finish();
+                return 18;
+            }
+            const std::string boundaryManifest = progress.recycleManifestPath;
+            const size_t nextStart = segmentStart + boundary;
+            if (nextStart >= total) {
+                progress.emitPlainLine(
+                    "tsdev_cli: ERROR -- hidden batch worker recycle boundary is outside the batch");
+                progress.emitPlainLine(
+                    "tsdev_cli: temporary batch input retained at " + tempDir);
+                progress.finish();
+                return 18;
+            }
+
+            if (continuations < kMaxBatchRecycleContinuations) {
+                // The marker tail is not merged here: those exact items are
+                // reassigned byte-for-byte to the next worker, so merging it
+                // would duplicate them. Keep the boundary manifest until the
+                // next worker has actually started: it is the manual-resume
+                // artifact if canonicalization or CreateProcess fails first.
+                for (size_t i = 0; i < boundary; ++i) {
+                    merged.push_back(segmentResults[i]);
+                }
+                ++continuations;
+                continuationSetupManifest = boundaryManifest;
+                continuationSetupPending = true;
+                if (!boundaryManifest.empty()) {
+                    obsoleteManifests.push_back(boundaryManifest);
+                }
+                progress.recycleManifestPath.clear();
+                if (!jsonOutput) {
+                    progress.emitHuman(
+                        "tsdev_cli: continuing remaining items in a fresh worker at item " +
+                        std::to_string(nextStart + 1) + "/" + std::to_string(total));
+                }
+                segmentStart = nextStart;
+                continue;
+            }
+
+            // Continuation bound reached. The complete terminal worker array
+            // is merged once, then every not-run marker is rewritten from the
+            // per-worker wording to the logical-batch bounded-stop wording.
+            for (const ordered_json& r : segmentResults) merged.push_back(r);
+            rewriteJsonNotRunMarkers(
+                merged,
+                recycleBoundMarkerMessageSupervisor(kMaxBatchRecycleContinuations) +
+                    manifestPathSuffixSupervisor(progress.recycleManifestPath));
+            terminal = true;
+        } else {
+            for (const ordered_json& r : segmentResults) merged.push_back(r);
+            if (terminalWorkerExit == 19) {
+                rewriteJsonNotRunMarkers(
+                    merged,
+                    "Batch stopped because the WHServer recycle was refused before this item was attempted" +
+                        manifestPathSuffixSupervisor(progress.recycleManifestPath));
+            }
+            terminal = true;
+        }
+    }
+
+    if (merged.size() != total) {
+        progress.emitPlainLine(
+            "tsdev_cli: ERROR -- internal result merge produced " +
+            std::to_string(merged.size()) + " results for " +
+            std::to_string(total) + " items");
+        progress.emitPlainLine(
+            "tsdev_cli: temporary batch input retained at " + tempDir);
+        progress.finish();
+        return terminalWorkerExit != 0 ? terminalWorkerExit : 1;
+    }
+
+    // Intermediate manifests are superseded once the continuation they
+    // described reaches a terminal worker outcome (success/failure, abort,
+    // refusal, or a bounded recycle with a newer manifest). Remove only those
+    // stale artifacts; the terminal manifest remains untouched.
+    for (const std::string& stale : obsoleteManifests) {
+        if (stale != progress.recycleManifestPath) removeFileBestEffort(stale);
+    }
+
+    const int finalExit = supervisedBatchFinalExitCode(terminalWorkerExit, merged);
+    // Preserve the pinned direct-batch stdout contract: the results array is
+    // emitted only under --json; human and --pbar stdout remains empty. The
+    // hidden worker's stdout is transport data and is never forwarded
+    // piecemeal, so this is the single logical array when enabled.
+    if (jsonOutput) emitMergedBatchOutput(merged);
+
+    if ((terminalWorkerExit == 18 || terminalWorkerExit == 19) &&
+        !progress.recycleManifestPath.empty()) {
+        if (terminalWorkerExit == 18) {
+            progress.emitPlainLine(
+                "tsdev_cli: automatic continuation stopped; to continue the remaining items, run: tsdev_cli batch-" +
+                op + " \"" + progress.recycleManifestPath + "\"");
+        } else {
+            progress.emitPlainLine(
+                "tsdev_cli: automatic continuation unavailable; to continue the remaining items, run: tsdev_cli batch-" +
+                op + " \"" + progress.recycleManifestPath + "\"");
+        }
+    }
+
+    progress.finish();
+    emitSupervisedBatchCompleted(op, merged, finalExit, jsonOutput,
+                                 progress.cancelled, progress.aborted,
+                                 progress.abortReason, progress.closeFailed,
+                                 pbar);
+    removeBatchSupervisorTempDir(tempDir);
+    return finalExit;
 }
 
 // --- TVS-K.3: serve request dispatch -----------------------------------------
@@ -8312,7 +9722,10 @@ bool serveVasGuardRefuse(const ServeRequest& req,
         if (act != tsdev::VasGuardAction::Pass) {
             emitBatchProgress(whserverVasAbortLine(
                 whPid, vst, vasGuard.freeThresholdMB,
-                vasGuard.largestThresholdMB, jsonProgress));
+                vasGuard.largestThresholdMB,
+                vasGuard.abortFreeMB, vasGuard.abortLargestFreeMB,
+                jsonProgress,
+                act == tsdev::VasGuardAction::AttemptRecycle));
             const bool belowFloor =
                 (act == tsdev::VasGuardAction::Abort) ||
                 tsdev::vasBreach(freeMB, largestMB, vasGuard.abortFreeMB,
@@ -9826,6 +11239,17 @@ int main(int argc, char** argv) {
     // post-elevation-guard as update-subcommand-only.
     int updateResultFileCount = 0;
 
+    // Hidden same-version worker transport for the direct-batch supervisor.
+    // These flags are internal implementation details, not user grammar.
+    bool internalBatchInputSeen = false;
+    std::string internalBatchInput;
+    bool internalBatchIndexSeen = false;
+    size_t internalBatchIndex = 0;
+    bool internalBatchTotalSeen = false;
+    size_t internalBatchTotal = 0;
+    std::string internalBatchResumeDir;
+    bool suppressCacheBackup = false;
+
     std::vector<char*> reducedArgv;
     reducedArgv.push_back(argv[0]);  // program name
 
@@ -9929,6 +11353,42 @@ int main(int argc, char** argv) {
                     return 1;
                 }
             }
+        } else if (arg == "--internal-batch-input") {
+            if (internalBatchInputSeen || i + 1 >= argc || argv[i + 1][0] == '\0') {
+                std::fprintf(stderr,
+                    "Error: --internal-batch-input requires one non-empty file path\n");
+                return 1;
+            }
+            internalBatchInputSeen = true;
+            internalBatchInput = argv[++i];
+        } else if (arg == "--internal-batch-index") {
+            if (internalBatchIndexSeen || i + 1 >= argc ||
+                !parseSizeTValue(argv[i + 1], internalBatchIndex)) {
+                std::fprintf(stderr,
+                    "Error: --internal-batch-index requires one decimal value\n");
+                return 1;
+            }
+            internalBatchIndexSeen = true;
+            ++i;
+        } else if (arg == "--internal-batch-total") {
+            if (internalBatchTotalSeen || i + 1 >= argc ||
+                !parseSizeTValue(argv[i + 1], internalBatchTotal)) {
+                std::fprintf(stderr,
+                    "Error: --internal-batch-total requires one decimal value\n");
+                return 1;
+            }
+            internalBatchTotalSeen = true;
+            ++i;
+        } else if (arg == "--internal-batch-resume-dir") {
+            if (!internalBatchResumeDir.empty() || i + 1 >= argc ||
+                argv[i + 1][0] == '\0') {
+                std::fprintf(stderr,
+                    "Error: --internal-batch-resume-dir requires one non-empty directory path\n");
+                return 1;
+            }
+            internalBatchResumeDir = argv[++i];
+        } else if (arg == "--suppress-cache-backup") {
+            suppressCacheBackup = true;
         } else if (arg == "--json" || arg.rfind("--json=", 0) == 0) {
             // Boolean switch: presence enables JSON output. Any value
             // after '=' is ignored (presence == true).
@@ -10476,6 +11936,40 @@ int main(int argc, char** argv) {
         emitOutput(r, jsonMode);  // jsonMode is false here; kept uniform
         return 1;
     }
+
+    // Hidden worker transport validation. The supervisor itself never sets
+    // these flags; only the child it launches does. They are validated as a
+    // complete same-process group before any warehouse work.
+    const bool internalBatchWorker = internalBatchInputSeen;
+    const bool anyInternalBatchFlag = internalBatchInputSeen ||
+        internalBatchIndexSeen || internalBatchTotalSeen ||
+        !internalBatchResumeDir.empty() || suppressCacheBackup;
+    if (internalBatchWorker) {
+        const bool dirBatchSubcommand =
+            iequals(subcommand, "batch-insert-dir") ||
+            iequals(subcommand, "batch-modify-dir") ||
+            iequals(subcommand, "batch-delete-dir") ||
+            iequals(subcommand, "batch-upsert-dir");
+        if (!isBatchSubcommand(subcommand) || dirBatchSubcommand ||
+            !internalBatchIndexSeen || !internalBatchTotalSeen ||
+            internalBatchTotal == 0 || internalBatchIndex >= internalBatchTotal ||
+            batchControl) {
+            CliResult r;
+            r.exitCode = 1;
+            r.errorMessage = "invalid hidden batch worker invocation";
+            r.humanStderr = "Error: invalid hidden batch worker invocation\n";
+            emitOutput(r, jsonMode);
+            return 1;
+        }
+    } else if (anyInternalBatchFlag) {
+        CliResult r;
+        r.exitCode = 1;
+        r.errorMessage = "hidden batch worker flags require --internal-batch-input";
+        r.humanStderr = "Error: hidden batch worker flags require --internal-batch-input\n";
+        emitOutput(r, jsonMode);
+        return 1;
+    }
+
     // The cache phase runs in the direct CLI process before dispatch; serve
     // is a long-lived broker, so the flags are rejected there (a future
     // request-level mechanism is out of scope).
@@ -10611,12 +12105,14 @@ int main(int argc, char** argv) {
     //              NOTE under --batch-progress-control (the rescue cannot
     //              fire in that run), else the default NOTE;
     //   Off        nothing.
-    if (recycle.mode == RecycleMode::Full) {
-        emitRecycleWhserverWarning();
-    } else if (recycle.mode == RecycleMode::RescueOnly &&
-               isRecycleWhserverSubcommand(subcommand)) {
-        if (batchControl) emitRecycleControlSuppressedNote();
-        else              emitRecycleRescueDefaultNote();
+    if (!internalBatchWorker) {
+        if (recycle.mode == RecycleMode::Full) {
+            emitRecycleWhserverWarning();
+        } else if (recycle.mode == RecycleMode::RescueOnly &&
+                   isRecycleWhserverSubcommand(subcommand)) {
+            if (batchControl) emitRecycleControlSuppressedNote();
+            else              emitRecycleRescueDefaultNote();
+        }
     }
     // Section 6.1 tri-state suppression: a RescueOnly batch run under
     // --batch-progress-control cannot take a mid-batch recycle boundary
@@ -10636,13 +12132,30 @@ int main(int argc, char** argv) {
     // worker thread or TsDevLib exists -- in the fixed order backup ->
     // restore -> subcommand. A failure exits before the subcommand runs;
     // a standalone invocation (no subcommand) returns its exit code here.
-    if (backupCacheFlag || restoreCacheFlag) {
+    if ((backupCacheFlag || restoreCacheFlag) && !suppressCacheBackup) {
         const int cacheRc = runCachePhase(backupCacheFlag, restoreCacheFlag,
                                           cachePolicy, tsPathWidePtr,
                                           subcommand, jsonMode,
                                           noCacheCompressFlag);
         if (cacheRc >= 0) return cacheRc;
     }
+
+    // Direct-batch supervisor launch configuration. The supervisor process
+    // itself performs the cache phase and validation above; workers receive
+    // the resolved values explicitly so environment/argv re-reading cannot
+    // drift between segments. --batch-progress-control and hidden workers use
+    // the legacy in-process path and get no supervisor pointer.
+    BatchSupervisorLaunchOptions batchSupervisorOptions;
+    batchSupervisorOptions.tsPathOverride = tsPathOverride;
+    batchSupervisorOptions.logFileArg = logFileArg;
+    batchSupervisorOptions.verboseCount = verboseCount;
+    batchSupervisorOptions.traverse = traverseStrategyDependents;
+    batchSupervisorOptions.dispatchTimeoutSecs = dispatchTimeoutSecs;
+    batchSupervisorOptions.vasGuard = vasGuard;
+    batchSupervisorOptions.recycle = recycle;
+    const BatchSupervisorLaunchOptions* batchSupervisorPtr =
+        (!internalBatchWorker && !batchControl) ? &batchSupervisorOptions
+                                                : nullptr;
 
     // --- TVS-K.4: serve subcommand ---
     // serve runs a long-lived named-pipe broker: it creates the pipe, launches
@@ -10860,13 +12373,32 @@ int main(int argc, char** argv) {
     // --- TVS-D.3: batch subcommands ---
     // batch-insert/batch-modify/batch-delete take a single <manifest_file>
     // argument OR --batch-stdin (read the manifest from stdin instead). They
-    // ALWAYS emit a JSON array on stdout (no --json needed); --json instead
+    // emit the JSON results array on stdout only under --json; --json also
     // selects the stderr progress rendering (NDJSON events instead of the
     // human BATCH lines). The global pre-scan already parsed the flag.
     if (iequals(subcommand, "batch-insert") ||
         iequals(subcommand, "batch-modify") ||
         iequals(subcommand, "batch-delete") ||
         iequals(subcommand, "batch-upsert")) {
+        std::string op;
+        if (iequals(subcommand, "batch-insert"))      op = "insert";
+        else if (iequals(subcommand, "batch-modify")) op = "modify";
+        else if (iequals(subcommand, "batch-upsert")) op = "upsert";
+        else                                          op = "delete";
+
+        if (internalBatchWorker) {
+            if (reducedArgc != 2) {
+                std::fprintf(stderr,
+                    "tsdev_cli: invalid hidden batch worker invocation\n");
+                return 1;
+            }
+            return cmdBatch(op, internalBatchInput, false, tsPathWidePtr,
+                            true, false, batchControlTimeoutSecs, false,
+                            vasGuard, recycle, true, internalBatchIndex,
+                            internalBatchTotal, true,
+                            &internalBatchResumeDir, nullptr);
+        }
+
         if (reducedArgc != 3) {
             std::string opName = subcommand;
             std::fprintf(stderr,
@@ -10874,26 +12406,23 @@ int main(int argc, char** argv) {
                 opName.c_str());
             return 1;
         }
-        std::string op;
-        if (iequals(subcommand, "batch-insert"))      op = "insert";
-        else if (iequals(subcommand, "batch-modify")) op = "modify";
-        else if (iequals(subcommand, "batch-upsert")) op = "upsert";
-        else                                          op = "delete";
         std::string arg2 = reducedArgvPtr[2];
         if (arg2 == "--batch-stdin") {
             return cmdBatch(op, std::string(), true, tsPathWidePtr, jsonMode,
                             batchControl, batchControlTimeoutSecs, pbar,
-                            vasGuard, recycle);
+                            vasGuard, recycle, false, 0, 0, false,
+                            nullptr, batchSupervisorPtr);
         }
         return cmdBatch(op, arg2, false, tsPathWidePtr, jsonMode,
                         batchControl, batchControlTimeoutSecs, pbar,
-                        vasGuard, recycle);
+                        vasGuard, recycle, false, 0, 0, false,
+                        nullptr, batchSupervisorPtr);
     }
 
     // --- TVS-I.2: directory batch subcommands ---
     // batch-insert-dir/batch-modify-dir/batch-delete-dir/batch-upsert-dir take
-    // <type> <dir_path> plus an optional repeatable -t <ext> flag. They ALWAYS
-    // emit a JSON array on stdout (no --json needed); --json instead selects
+    // <type> <dir_path> plus an optional repeatable -t <ext> flag. They emit
+    // the JSON results array on stdout only under --json; --json also selects
     // the stderr progress rendering (the global pre-scan already parsed it).
     // The -t flag is
     // directory-batch-specific: it survives the global pre-scan and is parsed
@@ -10955,7 +12484,7 @@ int main(int argc, char** argv) {
         return cmdBatchDir(op, typeInt, typeStr, dirPath, extensions,
                            tsPathWidePtr, jsonMode, batchControl,
                            batchControlTimeoutSecs, pbar,
-                           vasGuard, recycle);
+                           vasGuard, recycle, batchSupervisorPtr);
     }
 
     // --- Self-update: `update` subcommand -----------------------------------
