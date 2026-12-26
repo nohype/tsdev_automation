@@ -1,53 +1,57 @@
 # Working memory
 
-## Current state (2026-12-09) -- supervisor green non-TS; live testing paused after WHServer VAS crash
+## Current state (2026-12-26) -- TS10 compatibility planning branch
 
-- **Uncommitted implementation:** direct `tsdev_cli batch-*`/`batch-*-dir` runs a never-attached supervisor that launches sequential hidden same-binary workers on byte-exact canonical input segments. Worker exit-18 is consumed internally and bounded by `kMaxBatchRecycleContinuations = 3`; results merge at the first exit-12 not-run marker. `--batch-progress-control` remains on the legacy in-process path.
-- **Identity hardening now complete:** hidden workers emit required `internal_type_hex`/`internal_name_hex` lossless byte identity fields; the supervisor hex-decodes and byte-compares them against assigned `BatchItem` values, rejects missing/malformed/mismatched identity, and strips both fields before user-facing merged JSON. This closes the ANSI high-byte/U+FFFD false-reject defect found in review.
-- **Verification:** Release build passes. `test_recycle_resume` and `test_batch_progress` pass. `tests\run_regression.ps1 -NoTs` passes: 42/42 applicable tests, 20 TS-dependent skips, all applicable suites pass. Bare `python -m pytest tests/test_tsdev_client.py -q` ran 471 passed + 18 skipped in 2.8 s with no live-TS launches, but exited 1 because the machine-global pytest logging plugin raised `OSError: Bad file descriptor` during unconfigure; use the project `uv run pytest` path for authoritative Python verification.
-- **Live-test hazard fixed:** `tests/test_tsdev_client.py` live E2E tests now require explicit `TSDEV_RUN_LIVE_E2E=1`; merely having `build/Release/tsdev_cli.exe` no longer enables real warehouse operations on a bare pytest run. This was a root cause of the accidental live activity.
-- **2026-12-09 incident evidence preserved:** `tmp\incident_20261209_whserver\`. WHServer PID 19896 crashed at 13:41:54 with `0xc0000005`; TSErrorLog shows a C++ exception in the known selector `0x5DC` blob-read COM path with only 44 MB of 2 GB user VAS free. Postmortem scan: largest free block about 3 MB, private committed memory about 1.12 GB, mapped/image memory hundreds of MB. This matches the documented 32-bit WHServer VAS-exhaustion crash mechanism. The crashed PID was killed after evidence capture; no TSDev/WHServer/tsdev_cli/TSCrashReport windows or processes remained afterward.
-- **Incident root-cause assessment:** repeated UAC prompts came from test harnesses repeatedly launching elevated `tsdev_cli.exe` (the ad-hoc live gate used one `runas` launch per operation; the unscoped pytest run then entered live E2E tests because binary presence alone enabled them). The WHServer crash was not evidence of supervisor/worker corruption. It occurred while unintended pytest live E2E activity drove a fresh WHServer in a warehouse whose `*WRKArea.wrk` files total about 1.59 GB (CWRKArea alone about 1.25 GB), leaving too little 32-bit VAS. Do not run further live mutations until the memory/parity investigation explains and controls this baseline.
-- **Possible warehouse residue:** the interrupted pytest E2E may have left an item named with the `_UNIQUE` test prefix (likely `PyAutoTest_Strat` or a related fixture). Do not blindly launch more live operations to clean it while fresh WHServer memory behavior is uncontrolled; inspect/clean in a controlled authorized window.
-- **Parity handoff:** `docs/HANDOFF_TSDev_UI_parity_investigation.md` is approved as a measurement-first investigation plan. No final live-TS verification of the supervisor has completed after the identity fix.
-- **Repo state:** modified `src/tsdev_cli.cpp`, `tests/test_batch_progress.cpp`, `tests/test_recycle_resume.cpp`, `tests/test_tsdev_client.py`, `docs/WORKING_MEMORY.md`; untracked `docs/HANDOFF_TSDev_UI_parity_investigation.md` plus temporary incident/diagnostic files under `tmp\`. The narrow general-subagent review of the identity/test-safety fixes is APPROVED, including the close-failure pre-terminate emission seam and its high-byte identity regression test. Temporary UAC relaxation was fully restored and verified (`ConsentPromptBehaviorAdmin=5`); the watchdog exited.
+- Branch `ts10-compat` from `main` at v0.1.8. Deliverables drafted:
+  `docs/TS10_PLAN_A_elevation_removal.md` and `docs/TS10_PLAN_B_compat.md`,
+  evidence under `docs/evidence/ts10/` (probe scripts in `probes/`).
+- TS10 facts verified: all binaries 10.00.12.1507 x86/PE32, run asInvoker/
+  Medium IL. Install root via same `Installing\RootDirectory` registry key;
+  `Versions\10.00.00` replaces `9.05.00`. WorkArea =
+  `C:\Users\freek\Documents\TradeStation 10.0\EasyLanguage\WorkArea`,
+  returned by orlib20's `GetWorkareaPath` export (works bare, no OrlibInit).
+- COM path verified live end-to-end (licensed factory + WHouseEx +
+  enumeration) via x86 C# probe -- no changes needed beyond the DirName
+  arg = WorkArea path.
+- orlib20 breaking changes: `_OrlibInit@8` -> `_OrlibInit@12` (TSDev calls
+  `OrlibInit(NULL,1,0)`, call site 0x4A147F verified); `_CloseWarehouseForCurrentThreadAndPath@4`
+  removed (replacement candidates WHouseFlushCache ord712 /
+  _WHouseReleaseAllStorages@0 ord713).
+- v10 census constants derived: image 345168/0x6AFB7211/0x5A141;
+  kWhLockVa=0x00443A58, kWhActivityVa=0x00443A88.
+- v9.5 sigset on v10: 12 PASS / 10 FAIL; targets exist (codegen drift);
+  new `signatures/v10.00.12.1507.json` needed.
+- Support DLL `tschartxelobjmdl.dll` gone (renamed chartingelobjmod.dll).
+- `<root>\Program\Cache` ABSENT on v10; VERIFIED cache now at
+  `Documents\TradeStation 10.0\CAL\Cache` (same .dat set +
+  CAL_cache.clod). The `%LOCALAPPDATA%\TradeStation Technologies\...`
+  tree is unrelated (SIM*/WebView2). Cache-backup feature survives as
+  plain file-copy; VSS + BACKUP_SEMANTICS paths deleted (need admin).
+- Probe indicator TS10DEVPROBE_20261226 deleted via TSDev UI; v10 Remove
+  leaves orphaned `elmodule_2_24.ell/.xml` on disk (observed v10
+  semantics -- tool deletes files itself anyway).
+- Ghidra project `tsdev` now contains TS10 imports as `orlib20.dll.0` and
+  `WHServer.exe.0` (the `.0` suffixes = the v10 binaries; the unsuffixed
+  ones are the v9.5 imports). MCP connected on http://127.0.0.1:8089.
+- Both plans APPROVED after 5 adversarial review rounds (all blockers
+  resolved; cosmetic notes absorbed into the plans). Awaiting user
+  sign-off before any implementation. Notable recorded decision: Plan A
+  deletes update-runas unconditionally (non-writable self-update ->
+  permission error, no prompt); user may override at sign-off.
 
+## Operational facts retained
 
-
-## Prior state (2026-11-03, remote wave) -- RCs done; debt wave implemented+reviewed+committed
-
-- Debt wave (owner "fix ALL debt"): code audit 12 items (builder x10 sites, serve asymmetry note, recycleExit extraction + check 18, CLSID/MultiByte/SetEvent guards + Group 28, SEH macro, tag renames, invariant comments, manifest note), test debt (check-5 callsite check 12, check-9 spec-file pin, runner TimeoutSec, pre-clean + oracle gate, py unknown_type parity), docs staleness (HANDOFF banner, WM:14, :2325 pointers), infra (siggen glob, serve-CI local-only doc, tmp triage -> local_evidence/ 28 traces kept, ~100MB scratch dropped, bundle KEPT per owner), safety slices (harness join fix APPROVED+committed; fixture forensics: ops-caused leftover + clean-run .ell race -> .ell/.xml bounded polls APPROVED+committed f0f542b/b732dbe). Commits c825903..b732dbe (13 incl. whserver remainder 96cebf4). Targeted gate (rebuild + suites + production insert/modify/delete) running in background; then push all + CI watch + closeout.
-
-- HEAD 6aa4a5b. Map: 01 f78abb0, 02 7863dba, 03 22041d5, 04+05 e5f6392, 06+07+10 a2734a0, 08 254dad8, 09 0dc105c, 11 6aa4a5b (record; 10 runs 0 crashes, accepted flake), 12 8dab6f7, 13 c2c206c, 14 2239541 (0 warnings both configs), 15 24c3be1 (7,604->0 bytes, KEEP 2 runtime-identical escapes), 16 01e9621, 17+18 aebe517, 19 9e514e4, 20 cd3aa2a, 21 4f682fb, 22 pushed via 069da6a (CI 41454791554 green), 23 research 6a29397 (LICENSE decision OWNER-DEFERRED), 24 3781670, 25+26 tag archive/tsdevctl-approach-2026-10 pushed + branches deleted, 27 890818f, 28 0f5567e, 29 a328a76.
-- Owner decisions (2026-11-02): RC-21 archive to tracked paths (done); RC-18 pre-stage results array opt 1 (done); RC-19 document exit-18 contract (done); RC-25/26 tag+delete (done); RC-23 license: research done (GPL-3.0-only + commercial dual recommended), final choice OWNER-DEFERRED.
-- REMAINING: consolidated live gate G1-G3 + production insert/modify/delete E2E (background) -> push all + CI watch -> closeout. Unpushed: everything after 069da6a.
-
-- Feature DELIVERED and live-verified end to end: `tsdev_cli list <type>` + `TsDevClient.list_items(type)` + broker route. Contract: human = one stored name per line (zero items -> no output = success); `--json` names array always on success; sorted by name (case-insensitive ASCII, stable ties) applied ONCE in doList (renderers/Python passthrough); no dedup; names verbatim case-preserved; exit codes follow `exists` (0/1/2/4/10/11; 4 = fail-loud, never a false empty list).
-- Name source: WHServer IWHouse COM enumeration (`ProgramsCountByType` + `NextId` + `ProgramById` walk + `IProgram::Name`), pure GetIDsOfNames, whType 0/1/2/1282/5122, KB Sec 17 activation chain, one STA thread. Only non-typelib contract: factory IID {7CEEACBC} + vtbl slot 8. New module src/whserver_names.{h,cpp} (IWhNameSource seam + pure collectTypeNames + WhComNameSource). SSOT for the RE: docs\evidence\enum_mechanism_report.md; KB Sec 22-25 records all discovered facts.
-- Companion root-cause fix landed and verified (user-approved scope): `exists`/`dependents` Phase-1 description false-positive ELIMINATED -- enumerateRecords is name-index-only with a fail-loud lookupOk tri-state (incl. the contradictory-BST-answer hole closed); live-proven: both historical FP strings now exists=0, 1229/1229 name parity byte-identical to pre-fix baseline, case semantics preserved (docs\evidence\exists_fix_corpus\ RED+GREEN transcripts).
-- ALL reviews APPROVED (C++ core, Python, CLI wiring, COM name source, KB (after 9-finding fix round), sorting slice, exists fix, serve op, docs, both final fix slices). Final live gate PASS (2026-11-02): production insert/modify/get-source/delete E2E exit 0 + byte-identical round-trip; all 5 types sorted/verbatim/counts 761/84/314/61/9; error paths 1/1/1/2/2 incl. empty-string -> exit 2 parity; FP regression clean; probe lifecycle +1/-1 cross-process visible; Python direct + broker identical results; -NoTs 36/55/0/19-skip; pytest 466 passed; zero popups at 15 checkpoints; cleanup proven.
-- KNOWN ANOMALIES (honest, for next team): (1) pytest run under concurrent C++ build once crashed with an access violation in the fake-tsdev-cli harness thread (test_tsdev_client.py mock harness) -- not reproducible in isolation, clean 466-pass re-run; likely flaky CPython/threading under load. (2) TsDevClient(use_serve=True) in an ALREADY-elevated shell bypasses the broker by documented design (_serve_active = use_serve AND not elevated); broker evidence gathered via the forced non-elevated routing branch (real pipe/runas underneath). VERIFICATION RULE: to exercise the broker, run the client UNELEVATED with use_serve=True, or force the branch in tests (stub _is_elevated/_serve_active); confirm via broker_process_handle() (client.py:2325) -- non-None = broker ran, None = direct path. Identical results alone prove nothing (both paths return the same shapes).
-- Post-cleanup (HEAD f799284): all 29 RCs implemented+reviewed+committed per the line-3 map; live gate PASS; CI green. docs/HANDOFF_residuals.md is retained as archaeology (fix directions + evidence reasoning preserved below its top banner, not actionable work). RC-14 correction vs older claims: only C4244 (tests/test_path_discovery.cpp:199) reproduces at default warning level in both Release+Debug; the historical C4476/C4996 shapes exist in code (src/tsdev_cli.cpp:592 bare %, dispatch_watchdog.cpp:198 strncpy) but were NOT reproduced -- the old WM warning list was an unreproduced claim.
-
-## Operational facts
-- serve E2E harness latent defect FIXED (tests/run_serve_e2e.ps1 inner script): in Windows PowerShell 5.1, native stderr lines surface as error records and ErrorActionPreference=Stop made uv's normal "Building ..." progress output (cold/stale uv cache) a terminating error -- the suite died in ~5 s before pytest started, and the half-finished build kept the cache cold so every retry failed the same way. Fix: the native uv invocation runs with Continue, restored to Stop after. Symptom signature: NativeCommandError noise + "PYTEST_FAILURE" within seconds.
-
-- PM + subagent shells High IL (elevated); direct tsdev_cli works without tmp\elev_runner.ps1.
-- Live recycle tests require desktop CLOSED (foreign clients hold `m_nLock`). Machine runs TS offline-mode.
-- `m_nLock` probe: `powershell -ExecutionPolicy Bypass -File tmp\wh_lock.ps1` (fixed VA `0x43f8a8`, identity-gated).
-- Fresh-server free VAS ~1.9 GB cold / ~1.1 GB warmed. Orphaned lock holder cleanup: desktop closed + zero foreign clients only; `taskkill /PID` proven clean.
-- UAC-elevation tests: temporarily set `ConsentPromptBehaviorAdmin=0`, restore to 5, verify.
-- Bash mangles `tasklist/taskkill`/`$` -- PowerShell single-quoted strings. `> nul` in bash creates literal `NUL` file -- avoid. PowerShell 5.1 drops empty CLI args -- use `cmd /c` for `list ""`-style calls.
-- Do NOT frida-spawn tsdev_cli (TSCrashReport risk); frida-attach or in-process tmp\ diagnostics only.
-- Live `list strategy` walk ~4.2 s (function 0.2 s), synchronous RPC. `cmake` is not on PATH in subagent shells -- use the VS 18 BuildTools full path.
-- Popup-audit regex false positive: explorer windows titled with the TradeStation path -- exclude `explorer`.
-
-## Known non-blocking residuals (post-cleanup standing notes)
-
-- RC-11: one-off harness AV closed as accepted flake (10-run campaign 0 crashes, record docs/RC11_stress_campaign.md); fix sketch + retry-guard proposed only, not implemented. Re-open if a fatal-exit signature recurs.
-- RC-12: one-off zipfile shutdown noise closed as stdlib-internal accepted (record docs/RC12_*.txt). Re-open on recurrence with preserved traceback.
-- RC-17+18 residual: serve attached-site defer still has no pre-stage (no stdout array at risk there); batch close-hang now pre-stages array+manifest (BUNDLE_README:69).
-- RC-19: serve never-attached exit-18 is the pinned contract (Group 27), not a defect.
-- RC-23: LICENSE choice OWNER-DEFERRED (advisory docs/LICENSE_RESEARCH.md); tree ships unlicensed = all-rights-reserved until owner picks.
-- RC-29: elevated-shell broker bypass is by design; verify unelevated or check broker_process_handle() (client.py:2325).
-- test_enumerate (RequiresTs) creates/deletes its own fixtures when run live; skipped under -NoTs by design.
+- Use PowerShell on this machine. Do not use bash heredocs for commits;
+  write commit messages to a temporary file and use `git commit -F`.
+- Check for TSDev/TS error dialogs, warning dialogs, and crash-report
+  processes/windows after every live action; read and record popup text,
+  dismiss it, and correct course.
+- Do not frida-spawn tsdev_cli because of TSCrashReport risk;
+  frida-attach or in-process temporary diagnostics only.
+- Live warehouse mutations can have persistent side effects. Use unique
+  probe names, inspect before acting, and clean up after verifying.
+- `cmake` may not be on PATH in subagent shells; use the Visual Studio
+  Build Tools full path when needed.
+- Background subagents cannot get shell/MCP/computer-use approvals in
+  this session; do main-agent work directly, use subagents only for
+  read-only review/research.
