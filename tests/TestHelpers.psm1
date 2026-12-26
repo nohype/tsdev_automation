@@ -40,8 +40,8 @@
 #   2. Registry: HKLM\SOFTWARE\TradeStation Technologies\TradeStation\Installing
 #      -> "RootDirectory" value (opened with KEY_WOW64_32KEY).
 #   3. Registry fallback: HKLM\SOFTWARE\TradeStation Technologies\TradeStation
-#      \Versions\9.05.00 -> "RootDirectory" value (KEY_WOW64_32KEY).
-#   4. Conventional default: $env:ProgramFiles(x86)\TradeStation 9.5
+#      \Versions\10.00.00 -> "RootDirectory" value (KEY_WOW64_32KEY).
+#   4. Conventional default: $env:ProgramFiles(x86)\TradeStation 10.0
 #      (read at runtime, NOT hardcoded).
 #   5. Return $null if none found.
 # ---------------------------------------------------------------------------
@@ -62,7 +62,7 @@ function Find-TsInstallPath {
     $KEY_WOW64_32KEY = 256
     $registryKeys = @(
         "SOFTWARE\TradeStation Technologies\TradeStation\Installing",
-        "SOFTWARE\TradeStation Technologies\TradeStation\Versions\9.05.00"
+        "SOFTWARE\TradeStation Technologies\TradeStation\Versions\10.00.00"
     )
 
     foreach ($keyPath in $registryKeys) {
@@ -88,7 +88,7 @@ function Find-TsInstallPath {
     $pf86 = ${env:ProgramFiles(x86)}
     if (-not $pf86) { $pf86 = $env:ProgramFiles }
     if ($pf86) {
-        $defaultRoot = Join-Path $pf86 "TradeStation 9.5"
+        $defaultRoot = Join-Path $pf86 "TradeStation 10.0"
         if (Test-Path -Path $defaultRoot -PathType Container) {
             return $defaultRoot
         }

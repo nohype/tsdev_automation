@@ -1180,7 +1180,7 @@ DWORD WINAPI runTest(LPVOID param) {
         cache["bytes"] = 42;
         cache["elapsed_secs"] = 0;
         cache["created"] = "2026-01-01T00:00:00Z";
-        cache["live_source"] = true;
+        cache["skipped"] = true;
         r.extraPayload["cache"] = cache;
         const ordered_json j = cliResultToJson(r);
         std::fprintf(stdout, "  [23] extraPayload merge: %s\n",
@@ -1190,7 +1190,7 @@ DWORD WINAPI runTest(LPVOID param) {
             return 0;
         }
         if (j["cache"]["files"] != 3 ||
-            j["cache"]["live_source"] != true) {
+            j["cache"]["skipped"] != true) {
             ec = fail("check23: payload members not merged verbatim", 251);
             return 0;
         }

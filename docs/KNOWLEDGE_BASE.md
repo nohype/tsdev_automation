@@ -8,8 +8,15 @@ No decision record.
 ## 1. orlib20.dll basics
 
 - Base address: `0x10000000` (Ghidra project `TSDevAnalysis`)
-- Target version: v9.50.01.3344 (`signatures/v9.50.01.3344.json`)
+- Target version: v10.00.12.1507 (`signatures/v10.00.12.1507.json`)
 - 32-bit DLL; CLI and all callers must be 32-bit (`AGENTS.md`)
+
+CAVEAT (ts10-compat): function names, absolute addresses, RVAs, and field
+offsets cited below were proven against v9.50.01.3344 and are v9.5-era
+evidence. The semantic findings (call sequences, contracts, flags) still
+hold on v10 -- the v10 sigset maps every reachable site; consult
+`signatures/v10.00.12.1507.json` and the Ghidra `orlib20.dll.0` import for
+v10 addresses before citing a number.
 
 ---
 

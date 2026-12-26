@@ -14,9 +14,6 @@
 //   - std::string existingBackupDetailLine(const std::wstring&,
 //     const BackupInfo&);
 //   - wchar_t cachePromptChoice(const std::wstring& line);
-//   - bool backupCapturedLiveSource(const CacheOpResult&);
-//   - const char* liveSourceSuffix(const CacheOpResult&);
-//   - void applyLiveSourceJson(ordered_json&, const CacheOpResult&);
 //   - ordered_json cacheErrorJson(op, exitCode, message);
 //
 // This is a PURE UNIT TEST -- it does NOT load orlib20.dll, does NOT touch
@@ -404,52 +401,7 @@ DWORD WINAPI runTest(LPVOID param) {
     }
 
     // ------------------------------------------------------------------
-    // Check 12: torn-capture disclosure seams -- backupCapturedLiveSource,
-    // liveSourceSuffix, applyLiveSourceJson (additive-only keys).
-    // ------------------------------------------------------------------
-    {
-        CacheOpResult res{};
-        res.usedVss = false;
-        res.usedBackupSemantics = false;
-        if (backupCapturedLiveSource(res))
-            return ec = fail("check12: false when neither flag", 121), 0;
-        if (std::string(liveSourceSuffix(res)) != "")
-            return ec = fail("check12: empty suffix when false", 122), 0;
-        {
-            ordered_json c;
-            c["path"] = "x";
-            applyLiveSourceJson(c, res);
-            if (c.contains("live_source") || c.contains("used_vss"))
-                return ec = fail("check12: keys must be omitted when false",
-                                 123), 0;
-        }
-
-        res.usedBackupSemantics = true;
-        if (!backupCapturedLiveSource(res))
-            return ec = fail("check12: backup-semantics -> live", 124), 0;
-        if (std::string(liveSourceSuffix(res)) != " live_source=true")
-            return ec = fail("check12: suffix bytes", 125), 0;
-        {
-            ordered_json c;
-            applyLiveSourceJson(c, res);
-            if (!c.contains("live_source") || c["live_source"] != true ||
-                c.contains("used_vss"))
-                return ec = fail("check12: backup-semantics json", 126), 0;
-        }
-
-        res.usedVss = true;
-        {
-            ordered_json c;
-            applyLiveSourceJson(c, res);
-            if (!c.contains("live_source") || c["live_source"] != true ||
-                !c.contains("used_vss") || c["used_vss"] != true)
-                return ec = fail("check12: vss json", 127), 0;
-        }
-        std::fprintf(stdout, "    PASS: live-source disclosure\n");
-    }
-
-    // ------------------------------------------------------------------
-    // Check 13: cacheErrorJson -- the single stdout error object emitted by
+    // Check 12: cacheErrorJson -- the single stdout error object emitted by
     // every runCachePhase failure path under --json. CliResult shape:
     // {"op":<phase>,"success":false,"exit_code":<n>,
     //  "error":{"code":<from exit code>,"message":<msg>}}.
@@ -461,14 +413,14 @@ DWORD WINAPI runTest(LPVOID param) {
             j5["success"] != false || j5["exit_code"] != 5 ||
             j5["error"]["code"] != "not_found" ||
             j5["error"]["message"] != "no cache backup found at C:\\bk") {
-            return ec = fail("check13: exit-5 object shape", 130), 0;
+            return ec = fail("check12: exit-5 object shape", 130), 0;
         }
         const nlohmann::json j16 = cacheErrorJson(
             "backup-cache", 16, "cache backup failed: x y (err=5)");
         if (j16["op"] != "backup-cache" || j16["exit_code"] != 16 ||
             j16["error"]["code"] != "cache_io_error" ||
             j16["error"]["message"] != "cache backup failed: x y (err=5)") {
-            return ec = fail("check13: exit-16 object shape", 131), 0;
+            return ec = fail("check12: exit-16 object shape", 131), 0;
         }
         const nlohmann::json j17 = cacheErrorJson(
             "backup-cache+restore-cache", 17, "cache backup cancelled");
@@ -476,7 +428,7 @@ DWORD WINAPI runTest(LPVOID param) {
             j17["exit_code"] != 17 ||
             j17["error"]["code"] != "cache_cancelled" ||
             j17["error"]["message"] != "cache backup cancelled") {
-            return ec = fail("check13: exit-17 object shape", 132), 0;
+            return ec = fail("check12: exit-17 object shape", 132), 0;
         }
         std::fprintf(stdout, "    PASS: cacheErrorJson\n");
     }

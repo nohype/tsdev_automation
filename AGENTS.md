@@ -10,9 +10,9 @@ Automates management of the TradeStation Development Environment (TSDev) Library
 - **Never derive metadata from mutable item content.** EasyLanguage source, comments, and naming conventions are arbitrary user-controlled data. Never parse source text for names, types, or other metadata (including assumed `{ name }` comments). Stored names, ProgIds, and types must come from orlib20 warehouse records/APIs.
 - **Emulate TSDev.exe:** replicate its APIs, enumeration sequences, cache refreshes, and observable behavior; do not invent workarounds where the application has a proper mechanism.
 - **No hacks:** never suppress compiler errors/warnings or mask real problems. Fix the root cause or use a clean production solution. If no clean form exists, use an explicit/raw form with an explanatory comment (for example, `0xC0000374 // STATUS_HEAP_CORRUPTION` instead of disabling warning 4005 for `ntstatus.h` redefinitions).
-- **Direct CLI elevation:** every direct `tsdev_cli` subcommand, including direct `serve`, requires an elevated administrator process. The `isElevated()` check returns false when the process is not elevated, and the CLI reports exit code 11; preserve this behavior.
-- **Test and broker elevation are separate contracts:** TS-dependent test executables/harnesses have their own administrator prerequisite. The `-NoTs` path is non-TS: sigtool plus the non-TS C++ unit-test executables (current inventory in `tests/run_unit_tests.ps1`). An elevated parent can pass its token to child PowerShell, test-runner, and CLI processes; that inherited token is the child's elevation state, not a different CLI contract. `TsDevClient(use_serve=True)` starts a separate elevated named-pipe `tsdev_cli serve` broker through `ShellExecuteExW`/`runas`. With `use_serve=False`, non-elevated Python raises `ElevationRequiredError` before direct launch.
-- **Testing UAC elevatio**: To test whether auto-elevation via UAC works (e.g. launching Python unelevated, which launches `tsdev_cli.exe` with elevated privileges), *temporarily disable UAC prompts* before running the test from an unelevated shell. Avoid having the user to manually confirm UAC prompts during testing.
+- **No elevation for normal operation:** every `tsdev_cli` subcommand, the `serve` broker, and the Python client run unelevated against TradeStation 10.0. The single exception is the self-updater: `tsdev_cli update` may request elevation at runtime (UAC prompt) when the self-replace target needs it -- the user must never have to START anything elevated. There is no `isElevated()` gate and no not-elevated exit code; do not reintroduce one.
+- **Test elevation is a separate contract:** the `-NoTs` path is non-TS: sigtool plus the non-TS C++ unit-test executables (current inventory in `tests/run_unit_tests.ps1`). `TsDevClient(use_serve=True)` starts a same-user named-pipe `tsdev_cli serve` broker via `subprocess.Popen` (no UAC). With `use_serve=False`, the client launches direct CLI subprocesses; neither path requires elevation.
+- **Testing UAC elevation**: the only runtime elevation is the update path (`TsDevClient.update`/`check_update` on a non-elevated session launches `tsdev_cli update` via `ShellExecuteExW`/`runas`). To test it without manual prompts, *temporarily disable UAC prompts* before running the test from an unelevated shell.
 - **Reverse engineering:** use the working Ghidra MCP server (`ghidra-mcp`) for static analysis. Use Frida directly from the CLI: `frida-trace`, `frida -l script.js`, or `frida -p PID`. Frida 17.17.0 and 32-bit spawn/attach plus its full JS API are available. If necessary, use Frida from ad-hoc Python scripts.
 
 ## Single source of truth (SSOT)
@@ -33,7 +33,7 @@ Counts, listings, and details that could drift live in ONE authoritative locatio
 - **Exists:** given type and name, return whether it exists, its verbatim stored name, and its ProgId when found. C++ uses `--case-insensitive`; Python uses `case_insensitive=True`. Human output is `exists=N`, `stored_name=...`, `progId=N`; `--json` selects JSON. Without the flag, search is case-sensitive. Never use source comments for the stored name.
 - **Get source:** given type and name, emit raw EasyLanguage to stdout or use `--output <file_path>`; decrypt internal encrypted items automatically, as TSDev does.
 - **Upsert:** given type, name, and a source file, modify if present or insert otherwise.
-- **List (additional query op, outside the six-operation acceptance target):** given a type, list the stored names of ALL items of that type (`tsdev_cli list <type>` / `TsDevClient.list_items(type)`). Human output = one stored name per line (zero items -> no output = success); `--json` = `names` array (always present on success). Sorted by name (case-insensitive ASCII, stable ties), no dedup, names verbatim (case-preserved). Exit codes follow **Exists** (0 incl. empty / 1 usage / 2 unknown type / 4 init-lookup failure (fails loudly) / 10 thread / 11 not elevated).
+- **List (additional query op, outside the six-operation acceptance target):** given a type, list the stored names of ALL items of that type (`tsdev_cli list <type>` / `TsDevClient.list_items(type)`). Human output = one stored name per line (zero items -> no output = success); `--json` = `names` array (always present on success). Sorted by name (case-insensitive ASCII, stable ties), no dedup, names verbatim (case-preserved). Exit codes follow **Exists** (0 incl. empty / 1 usage / 2 unknown type / 4 init-lookup failure (fails loudly) / 10 thread).
 
 **Non-TS operation:** `tsdev_cli update` self-updates the CLI from GitHub releases; it never contacts the warehouse/orlib20. Exit codes `25`-`28` plus `cancelled` (`12`). The full UX/contract -- grammar, exact output, hidden testing overrides `--update-url`/`TSDEV_UPDATE_URL` and `--update-result-file` -- lives in `docs/UPDATE_DESIGN.md`.
 
@@ -46,14 +46,14 @@ This six-operation acceptance target is distinct from type coverage: five of eig
 ## Stack and process
 
 - C++ with the available Visual Studio Build Tools.
-- Version stamping: the `TSDEV_VERSION_STRING` compile define carries the running version (CMake `git describe --tags --exact-match` -> `X.Y.Z` on an exact tag, else `0.0.0-dev`); `--version` is a global flag evaluated before the elevation guard; `kMinSelfUpdateVersion` = `"0.1.6"` in `src/tsdev_cli.cpp` gates which targets can still self-update.
+- Version stamping: the `TSDEV_VERSION_STRING` compile define carries the running version (CMake `git describe --tags --exact-match` -> `X.Y.Z` on an exact tag, else `0.0.0-dev`); `--version` is a global flag evaluated before argument validation; `kMinSelfUpdateVersion` = `"0.1.6"` in `src/tsdev_cli.cpp` gates which targets can still self-update.
 - Reverse engineer TSDev/orlib20 with Ghidra for static work and direct Frida CLI instrumentation for runtime work. Prefer the smallest, least-complex standalone implementation that reproduces TSDev behavior.
 
 **Process:**
 - Work iteratively: one minimal Thin Vertical Slice (TVS) at a time; determine the current state and best next slice, update relevant docs, and use TDD (red-green).
 - TVSs are *minimal*: If a TVS can be reduced to a smaller scope while remaining an end-to-end verifyable TVS, split it.
 - *Iterate*: Identify and execute the next TVS towards the oerarching objective(s). Then stop and hand-off. *Do not* plan subsequent work; the next team will find their next step.
-- After every approved TVS, run a passing real production CLI E2E of `tsdev_cli insert/modify/delete` using the latest code from an elevated direct CLI. Cleanup before relying on approval or closure. This narrower gate supplements unit/regression tests and is distinct from six-operation production acceptance; it is mandatory before the TVS is done.
+- After every approved TVS, run a passing real production CLI E2E of `tsdev_cli insert/modify/delete` using the latest code from a non-elevated direct CLI. Cleanup before relying on approval or closure. This narrower gate supplements unit/regression tests and is distinct from six-operation production acceptance; it is mandatory before the TVS is done.
 
 **MANDATORY:**
 Always aim to *emulate the TSDev.exe UI without needing a GUI*:
@@ -82,9 +82,9 @@ TradeStation has eight EasyLanguage types: **ActivityBar, Function, Indicator, P
 
 ## Relevant paths
 
-- Default TradeStation installation root: `C:\Program Files (x86)\TradeStation 9.5`
-- Default TSDev executable: `C:\Program Files (x86)\TradeStation 9.5\Program\TSDev.exe`
-- Default compiled/encrypted TSDev Library: `C:\Program Files (x86)\TradeStation 9.5\MyWork\Bin`
+- Default TradeStation installation root: `C:\Program Files (x86)\TradeStation 10.0`
+- Default TSDev executable: `C:\Program Files (x86)\TradeStation 10.0\Program\TSDev.exe`
+- Default compiled/encrypted TSDev Library: `<docs>\TradeStation 10.0\EasyLanguage\WorkArea\Bin` (resolved via orlib20 `GetWorkareaPath`)
 - Authoritative signatures: `signatures/*.json` -> `tools/sigcodegen.py` -> generated `signatures.gen.h`
 - Regression entry point: `tests\run_regression.ps1`; unknown-link harness: `tests/test_unknown_link_regression.ps1`; auto-cleanup coverage: `tests/test_auto_cleanup.cpp`; baseline DLLs: `tests/fixtures/` (`orlib20_baseline.dll` is an untracked local-copy fixture -- tests that need it SKIP when it cannot be sourced from a local TS install; interactive runs prompt to copy it); CLI install discovery also accepts `--ts-path`.
 - CI: `.github/workflows/ci.yml` runs the Win32 build, `-NoTs` regression, and mocked pytest on pushes/PRs, and attaches the bundle zip to `v*` releases. CMake POST_BUILD assembles `dist/` and a timestamped zip in `artifacts/`; the diagnostic build assembles `dist_diag/` (parallel to `dist/`); `tools/create_bundle_zip.ps1` produces release bundles. Bundle lookup checks `<package_parent>/tsdev_cli.exe` before the source-tree walk-up. Runtime Python dependencies are stdlib-only.
@@ -97,7 +97,7 @@ Read this file first. Read the following on demand:
 
 The PM keeps this list current and identifies the next step toward 100% acceptance; update it as project state changes.
 
-**Current (2026-11-02):** `list <type>` / `TsDevClient.list_items` COMPLETE and live-verified (CLI + Python + broker; WHServer COM name enumeration, KB Sec 22-25) including the companion `exists` description-false-positive root-cause fix (name-index-only lookups, fail-loud tri-state). All slices adversarially reviewed and approved; final live gate passed. Known anomalies for the next team (pytest harness flake under concurrent load; elevated-shell broker bypass by design): `docs/WORKING_MEMORY.md`. Live recycle tests require the desktop CLOSED (foreign clients hold `m_nLock`); machine remains offline-mode TS.
+**Current (branch `ts10-compat`):** TradeStation 10.0-exclusive port. The v10 sigset (`signatures/v10.00.12.1507.json`, 27 sigs) verifies 27/27; init + exists + list + insert/compile + modify + delete pass the live gate unelevated against the real v10 warehouse. Plan A elevation removal is landed: no `isElevated()` gate, `ElevationRequiredError` deleted, the serve broker launches same-user via `subprocess.Popen`, and `update` keeps runtime runas only. VSS/`FILE_FLAG_BACKUP_SEMANTICS` cache-backup paths are deleted (locked source -> actionable error). Known anomalies and details: `docs/WORKING_MEMORY.md`.
 
 - Keep it clean, minimal and relevant:
    - DO NOT keep history/records that are not critically relevant for future development (e.g. decision history, list of completed work)

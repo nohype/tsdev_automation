@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 # Constants
 # ---------------------------------------------------------------------------
 
-EXPECTED_SIGNATURE_COUNT = 22
+EXPECTED_SIGNATURE_COUNT = 27
 EXPECTED_DATA_GLOBAL_COUNT = 3
 EXPECTED_EXPORT_COUNT = 13
 
@@ -111,7 +111,7 @@ def require_field(obj, field, context):
 
 
 def version_suffix(file_version):
-    """Convert a fileVersion string ('9.50.01.3344') to a C++ suffix ('v9_50_01_3344')."""
+    """Convert a fileVersion string ('10.00.12.1507') to a C++ suffix ('v10_00_12_1507')."""
     return "v" + file_version.replace(".", "_")
 
 

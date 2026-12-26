@@ -147,7 +147,6 @@ add_library(tsdev_lib STATIC
     src/whserver_recycle.cpp
     src/ts_install.cpp
     src/cache_backup.cpp
-    src/vss_snapshot.cpp
     src/update_feed.cpp
     src/update_apply.cpp)
 target_include_directories(tsdev_lib PUBLIC src)
@@ -157,7 +156,7 @@ target_include_directories(tsdev_lib PRIVATE third_party)
 target_link_libraries(tsdev_lib PUBLIC orlib_resolver)
 # winhttp/bcrypt: update_feed (feed fetch) and update_apply/update_feed
 # (sha256) live here so the CLI's update subcommand resolves them.
-target_link_libraries(tsdev_lib PRIVATE Ole32 OleAut32 shell32 vssapi wbemuuid winhttp bcrypt)
+target_link_libraries(tsdev_lib PRIVATE Ole32 OleAut32 shell32 winhttp bcrypt)
 # TVS (CLI log levels): the former `target_compile_definitions(tsdev_lib
 # PRIVATE TSDEV_DEBUG)` is REMOVED — TSDEV_DBG diagnostics are now gated at
 # runtime by the process-global log level (tsdev_log_set_level, default
@@ -197,13 +196,12 @@ add_library(tsdev_lib_diag STATIC
     src/whserver_recycle.cpp
     src/ts_install.cpp
     src/cache_backup.cpp
-    src/vss_snapshot.cpp
     src/update_feed.cpp
     src/update_apply.cpp)
 target_include_directories(tsdev_lib_diag PUBLIC src)
 target_include_directories(tsdev_lib_diag PRIVATE third_party)
 target_link_libraries(tsdev_lib_diag PUBLIC orlib_resolver tsdev_diag)
-target_link_libraries(tsdev_lib_diag PRIVATE Ole32 OleAut32 shell32 vssapi wbemuuid winhttp bcrypt)
+target_link_libraries(tsdev_lib_diag PRIVATE Ole32 OleAut32 shell32 winhttp bcrypt)
 target_compile_definitions(tsdev_lib_diag PRIVATE TSDEV_DIAG)
 
 # --- INSERT integration test (historical TDD red-green) --------------------------------
@@ -293,8 +291,7 @@ target_link_libraries(test_list_items tsdev_lib)
 # as a compiled source - that would duplicate every symbol). Only the
 # dispatch-watchdog/health TUs are compiled in for dispatchEnter/Leave.
 # Ole32/OleAut32 resolve the raw-COM TU - never invoked here (all COM
-# objects are fakes). PURE UNIT TEST (no orlib20, no TsDevLib), NOT in
-# TSDEV_ADMIN_TARGETS, runs under -NoTs.
+# objects are fakes). PURE UNIT TEST (no orlib20, no TsDevLib), a -NoTs unit test.
 add_executable(test_invoke_excepinfo
     tests/test_invoke_excepinfo.cpp
     src/dispatch_watchdog.cpp
@@ -317,27 +314,11 @@ set_property(SOURCE tests/test_invoke_excepinfo.cpp PROPERTY OBJECT_DEPENDS
 # The test needs the third_party include dir (nlohmann/json) because the
 # included tsdev_cli.cpp uses it, and links tsdev_lib for the TsDevLib symbols
 # referenced by the included CLI code. It is a PURE UNIT TEST (no orlib20
-# access), so it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# access), so it is a -NoTs unit test.
 add_executable(test_list_cmd tests/test_list_cmd.cpp)
 target_include_directories(test_list_cmd PRIVATE third_party)
 target_link_libraries(test_list_cmd tsdev_lib)
 add_dependencies(test_list_cmd siggen)
-
-# --- Elevation guard unit test (TVS-K.1) -------------------------------------
-# Pure unit test for the isElevated() helper and the errorCodeString(11) entry
-# used by the elevation guard in main(). isElevated() and errorCodeString()
-# live inside an anonymous namespace in src/tsdev_cli.cpp (internal linkage),
-# so the test #includes the .cpp directly (same TU) to reach them. This pulls
-# in tsdev_cli.cpp's main(); the test defines TSDEV_CLI_TEST to exclude it
-# (main() is wrapped in #ifndef TSDEV_CLI_TEST). The test needs the third_party
-# include dir (nlohmann/json) because the included tsdev_cli.cpp uses it, and
-# links tsdev_lib for the TsDevLib symbols referenced by the included CLI code.
-# It is a PURE UNIT TEST (no orlib20 access), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
-add_executable(test_elevation_guard tests/test_elevation_guard.cpp)
-target_include_directories(test_elevation_guard PRIVATE third_party)
-target_link_libraries(test_elevation_guard tsdev_lib)
-add_dependencies(test_elevation_guard siggen)
 
 # --- VEH crash handler unit test (TDD GREEN) ----------------------------------
 # Pure unit test for the vehCrashHandler() helper added to src/tsdev_cli.cpp.
@@ -348,7 +329,7 @@ add_dependencies(test_elevation_guard siggen)
 # The test needs the third_party include dir (nlohmann/json) because the
 # included tsdev_cli.cpp uses it, and links tsdev_lib for the TsDevLib symbols
 # referenced by the included CLI code. It is a PURE UNIT TEST (no orlib20
-# access), so it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# access), so it is a -NoTs unit test.
 #
 # The test has TWO modes: normal mode (no args, pure unit test wired into the
 # regular test runners) and crash mode (--crash arg, deliberate access
@@ -366,7 +347,7 @@ add_dependencies(test_crash_handler siggen)
 # injectable ComApi seam (mock CoInitializeEx / CoUninitialize function
 # pointers), so the test NEVER calls the real COM functions and does NOT touch
 # the test process's real COM apartment state. It is a PURE UNIT TEST (no
-# orlib20 access, no TsDevLib construction), so it is NOT in TSDEV_ADMIN_TARGETS
+# orlib20 access, no TsDevLib construction), so it is a -NoTs unit test
 # and runs under -NoTs.
 #
 # Sources: tests/test_com_apartment_guard.cpp + src/com_apartment_guard.cpp.
@@ -427,8 +408,7 @@ target_link_libraries(test_rc01_com_balance PRIVATE Ole32)
 # The test injects mock CoInitializeEx / CoUninitialize function pointers
 # (the real COM functions are NEVER called by this test), never loads
 # orlib20.dll, and never touches the TradeStation installation. It is a PURE
-# UNIT TEST (no TSDev Library access at runtime), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# UNIT TEST (no TSDev Library access at runtime), so it is a -NoTs unit test.
 #
 # It links tsdev_lib so the factory + private ctor (defined in
 # src/tsdev_lib.cpp) resolve with no CMake change. The static-archive linker
@@ -470,8 +450,7 @@ target_link_libraries(test_tsdev_com_init_seam PRIVATE tsdev_lib Ole32)
 # in, so the test stays a pure unit test with no orlib20 / TsDevLib
 # dependency at runtime. bcrypt is also transitive via tsdev_lib ->
 # orlib_resolver -> bcrypt, but kept explicit for the test's own helper.
-# This is a PURE UNIT TEST (no TSDev Library access), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# This is a PURE UNIT TEST (no TSDev Library access), so it is a -NoTs unit test.
 add_executable(test_persistence_integrity tests/test_persistence_integrity.cpp)
 target_include_directories(test_persistence_integrity PRIVATE src)
 target_link_libraries(test_persistence_integrity PRIVATE bcrypt tsdev_lib)
@@ -498,8 +477,7 @@ target_link_libraries(test_persistence_integrity PRIVATE bcrypt tsdev_lib)
 #   require cleanup for every listed stage; for progId <= 0 it MUST NOT (no
 #   partial entry was created). The decision is a pure function of
 #   (progId, stage) with no orlib20 / warehouse / filesystem access, so this
-#   is a PURE UNIT TEST (no TSDev Library access). It is NOT in
-#   TSDEV_ADMIN_TARGETS and runs under -NoTs.
+#   is a PURE UNIT TEST (no TSDev Library access). It is a -NoTs unit test.
 #
 # The test links tsdev_lib so the linker pulls in create_path_cleanup.cpp
 # (the only object defining requiresCreatePathCleanup). The static-library
@@ -531,7 +509,7 @@ target_link_libraries(test_create_path_cleanup PRIVATE tsdev_lib)
 #   MUST fail it - for BOTH the .ell and the .xml artifact. The decision is a
 #   pure function of (lastError, kind) with no orlib20 / warehouse / filesystem
 #   access, so this is a PURE UNIT TEST (no TSDev Library access). It is NOT
-#   in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+#   in the -NoTs unit-test set.
 #
 # Historical TDD chronology: the RED step declared
 # deleteDiskCleanupErrorFailsResult() in the header with no .cpp, so the test
@@ -585,7 +563,7 @@ target_link_libraries(test_master_recs_seh PRIVATE tsdev_lib)
 # orlib20 encryption round-trip guard, the strict UTF-8 -> UTF-16 decode
 # (the C2 B4 single-wchar regression pin), and the EDIT-control verbatim
 # round-trip platform assumptions the codec design relies on. No orlib20 /
-# warehouse / filesystem access, so it is NOT in TSDEV_ADMIN_TARGETS and
+# warehouse / filesystem access, so it is a -NoTs unit test and
 # runs under -NoTs.
 add_executable(test_source_codec tests/test_source_codec.cpp)
 target_include_directories(test_source_codec PRIVATE src)
@@ -598,7 +576,7 @@ target_link_libraries(test_source_codec PRIVATE tsdev_lib user32)
 # multiple threads, and the TSDEV_DIAG_DIR directory override. The sink and
 # the test are compiled with TSDEV_DIAG (the sink is a no-op without it).
 # It is a PURE UNIT TEST (plain Win32 file I/O, no orlib20 access), so it is
-# NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# a -NoTs unit test.
 add_executable(test_diag_log
     tests/test_diag_log.cpp
     src/diag_log.cpp)
@@ -667,7 +645,7 @@ target_link_libraries(test_whserver_recycle PRIVATE Ole32 OleAut32)
 # src/whserver_health.cpp is compiled in for findWhServerPids (referenced by
 # the watchdog TU); src/dispatch_watchdog.cpp is compiled directly so the
 # test never links tsdev_lib. PURE UNIT TEST (no orlib20, no TsDevLib), so
-# it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# it is a -NoTs unit test.
 # The exe also has a manual "--fire" mode (like test_crash_handler --crash):
 # it raises a real in-flight marker + real 1 s watchdog and dies by
 # TerminateProcess(15) — used by manual E2E, never by the test runners.
@@ -684,13 +662,12 @@ target_include_directories(test_dispatch_watchdog PRIVATE src)
 # is compiled directly into the test (same pattern as test_whserver_health) so
 # no library link is needed; the TU is pure Win32 + std::filesystem and all
 # paths point at %TEMP%. PURE UNIT TEST (no orlib20, no TsDevLib), so it is
-# NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# a -NoTs unit test.
 add_executable(test_cache_backup
     tests/test_cache_backup.cpp
-    src/cache_backup.cpp
-    src/vss_snapshot.cpp)
+    src/cache_backup.cpp)
 target_include_directories(test_cache_backup PRIVATE src)
-target_link_libraries(test_cache_backup PRIVATE shell32 ole32 oleaut32 vssapi wbemuuid)
+target_link_libraries(test_cache_backup PRIVATE shell32 ole32 oleaut32)
 
 # --- JSON serialize unit test (TVS-K.2, GREEN) -------------------------------
 # Pure unit test for the implemented cliResultToJson() helper extracted from
@@ -702,7 +679,7 @@ target_link_libraries(test_cache_backup PRIVATE shell32 ole32 oleaut32 vssapi wb
 # The test needs the third_party include dir (nlohmann/json) because the
 # included tsdev_cli.cpp uses it, and links tsdev_lib for the TsDevLib symbols
 # referenced by the included CLI code. It is a PURE UNIT TEST (no orlib20
-# access), so it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# access), so it is a -NoTs unit test.
 add_executable(test_json_serialize tests/test_json_serialize.cpp)
 target_include_directories(test_json_serialize PRIVATE third_party)
 target_link_libraries(test_json_serialize tsdev_lib)
@@ -719,7 +696,7 @@ add_dependencies(test_json_serialize siggen)
 # The test needs the third_party include dir (nlohmann/json via the included
 # tsdev_cli.cpp) and links tsdev_lib for the log-level symbols. It captures
 # stderr via the CRT _dup/_dup2 redirection idiom to assert level gating. It
-# is a PURE UNIT TEST (no orlib20 access), so it is NOT in TSDEV_ADMIN_TARGETS
+# is a PURE UNIT TEST (no orlib20 access), so it is a -NoTs unit test
 # and runs under -NoTs.
 #
 # The same test also covers the debug log-file sink
@@ -744,7 +721,7 @@ add_dependencies(test_log_levels siggen)
 # included tsdev_cli.cpp uses it, and links tsdev_lib for the TsDevLib symbols
 # referenced by the included CLI code. It is a PURE UNIT TEST (no orlib20
 # access, no TsDevLib construction — parseServeRequest is pure logic), so it is
-# NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs. dispatchServeRequest() is
+# a -NoTs unit test. dispatchServeRequest() is
 # NOT unit-tested here (it needs a real TsDevLib; validated via K.5/K.6a E2E).
 add_executable(test_serve_dispatch tests/test_serve_dispatch.cpp)
 target_include_directories(test_serve_dispatch PRIVATE third_party)
@@ -761,8 +738,7 @@ add_dependencies(test_serve_dispatch siggen)
 # include dir (nlohmann/json) because the included tsdev_cli.cpp uses it, and
 # links tsdev_lib for the TsDevLib symbols referenced by the included CLI code.
 # It is a PURE UNIT TEST (no orlib20 access, no TsDevLib construction — the
-# framing helpers are pure Windows pipe I/O), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs. The framing helpers use Windows
+# framing helpers are pure Windows pipe I/O), so it is a -NoTs unit test. The framing helpers use Windows
 # HANDLEs (from CreatePipe), not FILE* or std::istream. The full pipe server
 # (cmdServe/runServe) is validated via E2E in K.6a, NOT here.
 add_executable(test_serve_framing tests/test_serve_framing.cpp)
@@ -780,8 +756,7 @@ add_dependencies(test_serve_framing siggen)
 # test_serve_dispatch. The test needs the third_party include dir
 # (nlohmann/json) because the included tsdev_cli.cpp uses it, and links
 # tsdev_lib for the TsDevLib symbols referenced by the included CLI code.
-# It is a PURE UNIT TEST (no orlib20 access), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# It is a PURE UNIT TEST (no orlib20 access), so it is a -NoTs unit test.
 add_executable(test_batch_progress tests/test_batch_progress.cpp)
 target_include_directories(test_batch_progress PRIVATE third_party)
 target_link_libraries(test_batch_progress tsdev_lib)
@@ -798,8 +773,7 @@ add_dependencies(test_batch_progress siggen)
 # include dir (nlohmann/json) because the included tsdev_cli.cpp uses it, and
 # links tsdev_lib for the TsDevLib symbols referenced by the included CLI
 # code. It is a PURE UNIT TEST (no orlib20 access — the renderer's stderr
-# writes are captured via a dup2'd temp file), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# writes are captured via a dup2'd temp file), so it is a -NoTs unit test.
 add_executable(test_pbar tests/test_pbar.cpp)
 target_include_directories(test_pbar PRIVATE third_party)
 target_link_libraries(test_pbar tsdev_lib)
@@ -817,7 +791,7 @@ add_dependencies(test_pbar siggen)
 # because the included tsdev_cli.cpp uses it, and links tsdev_lib for the
 # TsDevLib/cache_backup/ts_install symbols referenced by the included CLI
 # code. It is a PURE UNIT TEST (no orlib20 access, no filesystem mutation —
-# only the pure builders are exercised), so it is NOT in TSDEV_ADMIN_TARGETS
+# only the pure builders are exercised), so it is a -NoTs unit test
 # and runs under -NoTs.
 add_executable(test_cache_cli_units tests/test_cache_cli_units.cpp)
 target_include_directories(test_cache_cli_units PRIVATE third_party)
@@ -838,8 +812,7 @@ add_dependencies(test_cache_cli_units siggen)
 # third_party include dir (nlohmann/json) because the included tsdev_cli.cpp
 # uses it, and links tsdev_lib for the TsDevLib symbols referenced by the
 # included CLI code. It is a PURE UNIT TEST (no orlib20 access, no TS
-# contact — only pure helpers + an env-var probe), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# contact — only pure helpers + an env-var probe), so it is a -NoTs unit test.
 add_executable(test_recycle_whserver_flag tests/test_recycle_whserver_flag.cpp)
 target_include_directories(test_recycle_whserver_flag PRIVATE third_party)
 target_link_libraries(test_recycle_whserver_flag tsdev_lib)
@@ -853,8 +826,7 @@ add_dependencies(test_recycle_whserver_flag siggen)
 # not-run marker shape, and the aborted batch_completed summary. Same
 # include-the-.cpp mechanism as test_recycle_whserver_flag (TSDEV_CLI_TEST
 # excludes main()); scratch files live under %TEMP% only. PURE UNIT TEST —
-# no orlib20, no TS contact — so it is NOT in TSDEV_ADMIN_TARGETS and runs
-# under -NoTs.
+# no orlib20, no TS contact — so it is a -NoTs unit test.
 add_executable(test_recycle_resume tests/test_recycle_resume.cpp)
 target_include_directories(test_recycle_resume PRIVATE third_party)
 target_link_libraries(test_recycle_resume tsdev_lib)
@@ -872,7 +844,7 @@ add_dependencies(test_recycle_resume siggen)
 # include dir (nlohmann/json) because the included tsdev_cli.cpp uses it,
 # and links tsdev_lib for the TsDevLib symbols referenced by the included
 # CLI code. It is a PURE UNIT TEST (no orlib20 access -- only pure helpers
-# are exercised), so it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# are exercised), so it is a -NoTs unit test.
 add_executable(test_version_stamp tests/test_version_stamp.cpp)
 target_include_directories(test_version_stamp PRIVATE third_party)
 target_link_libraries(test_version_stamp tsdev_lib)
@@ -887,8 +859,7 @@ add_dependencies(test_version_stamp siggen)
 # as test_cache_backup); third_party is needed for the vendored
 # nlohmann/json.hpp it includes; winhttp/bcrypt resolve its WinHTTP/BCrypt
 # calls. NO live network -- canned JSON is injected through the parse seam.
-# PURE UNIT TEST (no orlib20, no TSDevLib), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# PURE UNIT TEST (no orlib20, no TSDevLib), so it is a -NoTs unit test.
 add_executable(test_update_feed
     tests/test_update_feed.cpp
     src/update_feed.cpp)
@@ -901,8 +872,7 @@ target_link_libraries(test_update_feed PRIVATE winhttp bcrypt)
 # the renamed_exe/other_instances_running notes -- all on REAL temp dirs
 # under %TEMP% with test-built zips (tar.exe). The module .cpp plus its
 # sha256 dependency (update_feed.cpp) are compiled directly into the test.
-# PURE UNIT TEST (no orlib20, no TSDevLib), so it is NOT in
-# TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# PURE UNIT TEST (no orlib20, no TSDevLib), so it is a -NoTs unit test.
 add_executable(test_update_apply
     tests/test_update_apply.cpp
     src/update_apply.cpp
@@ -921,7 +891,7 @@ target_link_libraries(test_update_apply PRIVATE winhttp bcrypt)
 # third_party include dir (nlohmann/json) because the included tsdev_cli.cpp
 # uses it, and links tsdev_lib for the TsDevLib/update_* symbols referenced
 # by the included CLI code. It is a PURE UNIT TEST (no orlib20 access), so
-# it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# it is a -NoTs unit test.
 add_executable(test_update_cmd tests/test_update_cmd.cpp)
 target_include_directories(test_update_cmd PRIVATE third_party)
 target_link_libraries(test_update_cmd tsdev_lib)
@@ -932,7 +902,7 @@ add_dependencies(test_update_cmd siggen)
 # src/tsdev_cli.cpp: a default-constructed (unfilled worker) result must
 # never carry exit 0. Same-TU include + TSDEV_CLI_TEST main() exclusion,
 # third_party include dir (nlohmann/json), links tsdev_lib. PURE UNIT TEST
-# (no orlib20 access), runs under -NoTs.
+# (no orlib20 access); runs under -NoTs.
 add_executable(test_cliresult_default tests/test_cliresult_default.cpp)
 target_include_directories(test_cliresult_default PRIVATE third_party)
 target_link_libraries(test_cliresult_default tsdev_lib)
@@ -948,7 +918,7 @@ add_dependencies(test_cliresult_default siggen)
 # included tsdev_cli.cpp uses it, and links tsdev_lib for the TsDevLib symbols
 # referenced by the included CLI code. It is a PURE UNIT TEST (no orlib20
 # access, no TsDevLib construction — sha256FileCli is pure Win32+bcrypt file
-# I/O), so it is NOT in TSDEV_ADMIN_TARGETS and runs under -NoTs.
+# I/O), so it is a -NoTs unit test.
 add_executable(test_preop_hash_classification tests/test_preop_hash_classification.cpp)
 target_include_directories(test_preop_hash_classification PRIVATE third_party)
 target_link_libraries(test_preop_hash_classification tsdev_lib)
@@ -959,7 +929,7 @@ add_dependencies(test_preop_hash_classification siggen)
 # src/ell_presence_poll.h used by the doInsert step-5 and modify post-verify
 # .ell checks. Header-only templates (no tsdev_lib symbols), so no link
 # libraries are needed. PURE UNIT TEST (no orlib20, no TsDevLib, no TS
-# install): NOT in TSDEV_ADMIN_TARGETS, runs under -NoTs.
+# install): a -NoTs unit test.
 add_executable(test_ell_presence_poll tests/test_ell_presence_poll.cpp)
 
 # --- TradingApp INSERT integration test (TVS-C.4) ----------------------------
@@ -1436,89 +1406,12 @@ target_link_libraries(tsdev_cli_diag tsdev_lib_diag)
 target_compile_definitions(tsdev_cli_diag PRIVATE
     TSDEV_DIAG TSDEV_VERSION_STRING="${TSDEV_VERSION_STRING}")
 
-# --- Admin-privilege manifest for TS-accessing executables -------------------
-# When ON, every executable that accesses the TradeStation TSDev Library (which
-# requires admin privileges, because TSDev.exe and TradeStation Desktop always
-# run elevated) embeds requestedExecutionLevel="requireAdministrator" in its
-# application manifest. Windows then refuses to start these executables without
-# an elevated (administrator) token. When the PARENT process is already elevated
-# (elevated Python wrapper / test runner / shell), child processes inherit that
-# token silently with NO per-run UAC prompt — one UAC prompt per session.
-# When OFF, manifests default to asInvoker (no automatic UAC prompt), but the
-# direct tsdev_cli runtime elevation guard remains active and returns exit 11
-# when it executes non-elevated.
-#
-# CI builds with the default ON; this is safe because CI tests never invoke
-# tsdev_cli.exe or any TS-dependent test executable (the -NoTs suites use only
-# non-TS unit tests + sigtool; non-e2e Python tests mock subprocess.run).
-# Developers who need an asInvoker build variant pass -DTSDEV_REQUIRE_ADMIN=OFF.
-option(TSDEV_REQUIRE_ADMIN
-    "Embed requireAdministrator execution level in TS-accessing executables" ON)
-
-# All executables that access the TSDev Library / orlib20.dll at runtime and
-# therefore require admin privileges. Excludes: sigtool (static DLL file
-# analysis, no runtime orlib20 access), test_no_hardcoded_rvas / test_tradingapp_type
-# / test_showme_type / test_orlib_resolver / test_elevation_guard
-# / test_crash_handler / test_json_serialize / test_serve_dispatch
-# / test_serve_framing / test_batch_progress / test_pbar / test_com_apartment_guard
-# / test_tsdev_com_init_seam
-# / test_persistence_integrity / test_create_path_cleanup
-# / test_preop_hash_classification / test_delete_disk_cleanup
-# / test_close_warehouse / test_source_codec / test_directory_batch
-# / test_version_stamp
-# (pure unit tests, no TSDev Library access, run in CI under -NoTs from a
-# non-elevated runner).
-set(TSDEV_ADMIN_TARGETS
-    tsdev_cli
-    tsdev_cli_diag
-    test_insert
-    test_delete
-    test_delete_tradingapp
-    test_delete_check
-    test_delete_diag
-    test_path_discovery
-    test_modify
-    test_finalization_lifecycle
-    test_insert_tradingapp
-    test_modify_tradingapp
-    test_exists
-    test_enumerate
-    test_upsert
-    test_batch_upsert
-    test_source_roundtrip
-    test_get_source
-    test_auto_cleanup
-    test_compiler_layout
-    test_save_module
-    test_0x40a_notification
-    test_reverse_dependent_revalidation
-    test_m3b_object_code_version
-    test_callers_enumeration
-    test_stress_batch
-    diag_m4_enum_speed
-    diag_m4_deps
-    diag_m4_deps2
-    diag_m4_raw_rec
-    diag_m4_ord69
-    diag_m4_fwd_deps
-    diag_m4_subtype
-    diag_m4_existing_link
-    diag_m4_deplist_dump
-    diag_m4_reverse_enum
-    diag_m4_ord71
-    diag_m4_linker
-    diag_m4_frida_linker
-    diag_m4_linker_internals
-    diag_m4_objcode
-    diag_m4_whserver
-)
-
-if(TSDEV_REQUIRE_ADMIN)
-    foreach(tgt ${TSDEV_ADMIN_TARGETS})
-        target_link_options(${tgt} PRIVATE
-            "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
-    endforeach()
-endif()
+# --- Execution level (TS10) --------------------------------------------------
+# TS10 runs TradeStation/TSDev fully unelevated (Medium IL, asInvoker
+# manifests; the workarea is per-user Documents). No target embeds
+# requireAdministrator: every executable links with the linker default
+# (asInvoker). The former TSDEV_REQUIRE_ADMIN option and manifest plumbing
+# were removed unconditionally (docs/TS10_PLAN_A_elevation_removal.md).
 
 # --- Workstream G (TVS-G.1): POST_BUILD bundle assembly ----------------------
 # Glob the Python wrapper sources with CONFIGURE_DEPENDS so newly added .py
@@ -1628,7 +1521,6 @@ add_dependencies(test_regression
     test_list_items
     test_invoke_excepinfo
     test_list_cmd
-    test_elevation_guard
     test_crash_handler
     test_json_serialize
     test_log_levels

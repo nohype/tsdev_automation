@@ -76,10 +76,10 @@
 //                 (never stdin -- --batch-stdin owns it); non-interactive
 //                 prompt behaves as skip (keep existing backup, continue).
 //                 abort cancels the run with exit 17 before any operation.
-//                 The cache dir is <root>\Program\Cache resolved via
-//                 resolveTsInstallRoot -- a --ts-path sandbox only needs
-//                 <root>\Program\Cache to exist for the cache phase; a stub
-//                 orlib20.dll is required only when an OP also runs
+//                 The cache dir is <Documents>\TradeStation 10.0\CAL\Cache
+//                 resolved via resolveTsCacheDir -- a --ts-path sandbox only
+//                 needs <root>\Program\Cache to exist for the cache phase; a
+//                 stub orlib20.dll is required only when an OP also runs
 //                 against the sandbox.
 //   --no-cache-compress
 //                 Global, position-free presence boolean. Suppresses the
@@ -149,8 +149,9 @@
 // VEH/UEF deaths otherwise exit with the SEH exception code itself
 // (0xC...), never via WER/TSCrashReport and never through ExitProcess's
 // DLL detach.
-// Every direct tsdev_cli subcommand, including serve, requires an elevated
-// administrator process; when the guard runs non-elevated it returns exit 11.
+// TS10: every direct tsdev_cli subcommand, including serve, runs unelevated
+// (asInvoker). Exit code 11 is reserved but never emitted (was: not_elevated
+// before the TS10 elevation removal).
 //
 // Batch subcommands (batch-insert/batch-modify/batch-delete) use a separate
 // exit-code scheme (they are distinct subcommands, so no conflict):
@@ -207,7 +208,7 @@
 // engine still requires a zero-client census, and a gate/stage refusal exits
 // 19 (whserver_recycle_refused); a successful recycle exits 18
 // (whserver_recycled) so the batch resumes in a fresh process (serve: the
-// elevated broker respawns). R1/R2 site rule (PROVEN live findings): the
+// broker respawns). R1/R2 site rule (PROVEN live findings): the
 // engine only runs in-process at NEVER-ATTACHED sites -- an attached
 // process holds +7 m_nLock for its whole lifetime (closeWarehouse cannot
 // release it, and ONLY graceful teardown can -- a TerminateProcess corpse
@@ -379,22 +380,6 @@ bool writeFile(const std::string& path, const std::string& content) {
     return f.good();
 }
 
-// Elevation guard (TVS-K.1): query whether the current process is running
-// with an elevated (administrator) token. Uses the Windows token-API
-// sequence: OpenProcessToken -> GetTokenInformation(TokenElevation). On any
-// API failure, returns false (fail safe: treat as not elevated).
-bool isElevated() {
-    HANDLE hToken = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
-        return false;  // fail safe: treat as not elevated
-    TOKEN_ELEVATION elev = {};
-    DWORD ret = 0;
-    bool ok = GetTokenInformation(hToken, TokenElevation, &elev,
-                                  sizeof(elev), &ret);
-    CloseHandle(hToken);
-    return ok && elev.TokenIsElevated != 0;
-}
-
 // TVS (CLI log levels): map the accumulated -v/--verbose occurrence count to
 // the runtime library log level. 0 occurrences -> Warning (default:
 // warnings + errors only), 1 -> Info, >=2 -> Debug (clamped; further
@@ -542,10 +527,9 @@ void printUsage() {
         "                   census gate: when the gate cannot confirm zero\n"
         "                   foreign-held objects the batch aborts (exit 19).\n"
         "                   A successful recycle exits 18 so the batch\n"
-        "                   resumes in a fresh process (serve: the elevated\n"
-        "                   broker respawns -- a non-elevated client gets one\n"
-        "                   UAC prompt per respawn). Not valid with\n"
-        "                   --no-whserver-vas-guard or\n"
+        "                   resumes in a fresh process (serve: the broker\n"
+        "                   respawns same-user, no extra prompt). Not valid\n"
+        "                   with --no-whserver-vas-guard or\n"
         "                   --batch-progress-control.\n"
         "                   Presence-only: any '=' value is ignored.\n"
         "                   Env: TSDEV_RECYCLE_WHSERVER (any value but \"0\").\n"
@@ -597,7 +581,8 @@ void printUsage() {
         "                 scroll above the bar, and BATCH COMPLETE prints\n"
         "                 only when the batch was not fully clean.\n"
         "                 Not with --json; not valid with serve.\n"
-        "  --backup-cache  Back up <TS>\\Program\\Cache to\n"
+        "  --backup-cache  Back up the TSDev cache (Documents\\TradeStation\n"
+        "                 10.0\\CAL\\Cache) to\n"
         "                 %%LOCALAPPDATA%%\\tsdev_cli\\cache-backup before the\n"
         "                 subcommand (fixed order: backup -> restore -> op).\n"
         "                 Standalone: tsdev_cli --backup-cache\n"
@@ -1968,29 +1953,6 @@ char promptExistingCacheBackup(const std::wstring& backupRoot,
     return result;
 }
 
-// Torn-capture disclosure: true when the backup copied at least one file
-// from a live/locked source -- via a VSS snapshot or the
-// FILE_FLAG_BACKUP_SEMANTICS fallback (CacheOpResult::usedVss /
-// usedBackupSemantics in cache_backup.h; mirrors backup.info's
-// live_source=true marker).
-bool backupCapturedLiveSource(const CacheOpResult& res) {
-    return res.usedVss || res.usedBackupSemantics;
-}
-
-// " live_source=true" suffix for the BACKUP COMPLETE line when the backup
-// captured a live source; empty otherwise.
-const char* liveSourceSuffix(const CacheOpResult& res) {
-    return backupCapturedLiveSource(res) ? " live_source=true" : "";
-}
-
-// Additive-only JSON disclosure for the standalone cache/backup payload:
-// "live_source":true when the capture touched a live source, plus
-// "used_vss":true when the VSS snapshot path was used. No keys otherwise.
-void applyLiveSourceJson(ordered_json& c, const CacheOpResult& res) {
-    if (backupCapturedLiveSource(res)) c["live_source"] = true;
-    if (res.usedVss) c["used_vss"] = true;
-}
-
 // The single stdout JSON error object for a cache-phase failure under
 // --json. Pure builder sharing the CliResult shape via cliResultToJson:
 // {"op":<phase label>,"success":false,"exit_code":<n>,
@@ -2064,7 +2026,6 @@ ordered_json cacheSuccessJson(const std::string& cacheOp,
             c["elapsed_secs"] =
                 static_cast<unsigned long long>(backupRes.elapsedSecs);
             c["created"] = readBackupInfo(backupRoot).created;
-            applyLiveSourceJson(c, backupRes);
         }
         j[both ? "backup" : "cache"] = c;
     }
@@ -2251,12 +2212,11 @@ int runCachePhase(bool doBackup, bool doRestore, CacheBackupPolicy policy,
             }
             std::fprintf(stderr,
                 "BACKUP COMPLETE path=%s files=%llu bytes=%llu "
-                "elapsed_secs=%llu%s\n",
+                "elapsed_secs=%llu\n",
                 wideToUtf8Cli(backupRoot + L"\\cache").c_str(),
                 static_cast<unsigned long long>(backupRes.files),
                 static_cast<unsigned long long>(backupRes.bytes),
-                static_cast<unsigned long long>(backupRes.elapsedSecs),
-                liveSourceSuffix(backupRes));
+                static_cast<unsigned long long>(backupRes.elapsedSecs));
         }
 
         // A complete backup now exists in the root (freshly staged OR kept
@@ -2373,12 +2333,11 @@ int runCachePhase(bool doBackup, bool doRestore, CacheBackupPolicy policy,
             } else {
                 std::fprintf(stdout,
                     "BACKUP COMPLETE path=%s files=%llu bytes=%llu "
-                    "elapsed_secs=%llu%s\n",
+                    "elapsed_secs=%llu\n",
                     wideToUtf8Cli(backupRoot + L"\\cache").c_str(),
                     static_cast<unsigned long long>(backupRes.files),
                     static_cast<unsigned long long>(backupRes.bytes),
-                    static_cast<unsigned long long>(backupRes.elapsedSecs),
-                    liveSourceSuffix(backupRes));
+                    static_cast<unsigned long long>(backupRes.elapsedSecs));
             }
         }
         if (doRestore) {
@@ -9282,7 +9241,7 @@ CliResult dispatchServeRequest(TsDevLib& lib, const ServeRequest& req,
 // unit-tested in tests/test_serve_framing.cpp (this .cpp is #included with
 // TSDEV_CLI_TEST defined, so the helpers in this anonymous namespace are
 // visible to the test). The serve loop + cmdServe are validated via E2E in
-// K.6a (they need a real TsDevLib and an elevated broker).
+// K.6a (they need a real TsDevLib and a live broker).
 
 // 64 MiB cap for framed messages (per protocol spec Sec. 2). Messages whose
 // declared length exceeds this are rejected by readFramed without allocating.
@@ -11767,9 +11726,8 @@ int main(int argc, char** argv) {
         // default. authorizedViaEnv records the flag-vs-env source for
         // Full so refusals attribute the right arm (env-only
         // authorization names TSDEV_RECYCLE_WHSERVER, not the flag).
-        // Resolved AFTER the elevation guard (below, next to the Section
-        // 6.1 validation) so a non-elevated caller still gets exit 11
-        // first -- same convention as the other recycle-flag usage errors.
+        // Resolved before subcommand dispatch -- same convention as the
+        // other recycle-flag usage errors.
         // TVS-3: TSDEV_DISPATCH_TIMEOUT_SECS env mirror for the dispatch
         // watchdog bound; the explicit --dispatch-timeout-secs flag wins
         // (same convention as TSDEV_WHSERVER_*; a garbage/missing value
@@ -11791,8 +11749,8 @@ int main(int argc, char** argv) {
     // orlib20 warehouse call in tsdev_lib.cpp raises the in-flight marker
     // the watchdog watches; an in-flight dispatch older than the bound -- or
     // a WHServer crash/disappearance mid-flight -- aborts the process with
-    // exit 15. A non-elevated run exits 11 below before any dispatch can be
-    // in-flight, so an early start cannot false-fire.
+    // exit 15. Starting it before dispatch cannot false-fire (nothing is
+    // in-flight yet).
     tsdev::startDispatchWatchdog(dispatchTimeoutSecs);
 
     // TVS (CLI log levels): set the process-global library log level ONCE,
@@ -11887,38 +11845,15 @@ int main(int argc, char** argv) {
         tsPathWidePtr = tsPathWide.c_str();
     }
 
-    // Elevation guard (TVS-K.1): all subcommands require administrator
-    // privileges. Placed AFTER the global flag pre-scan (so --json/--ts-path
-    // are honored and the error can be emitted in JSON form) but BEFORE
-    // subcommand dispatch. Excluded under TSDEV_CLI_TEST (unit tests include
-    // this .cpp and define their own main()).
-    if (!isElevated()) {
-        // The not_elevated JSON frame is also an --update-result-file
-        // emission point (the flag was already consumed by the pre-scan).
-        if (jsonMode || !g_updateResultFilePath.empty()) {
-            nlohmann::ordered_json j;
-            j["success"] = false;
-            j["exit_code"] = 11;
-            j["error"]["code"] = "not_elevated";
-            j["error"]["message"] = "this tool requires administrator privileges. "
-                                    "Run from an elevated terminal (or let the Python wrapper auto-elevate).";
-            writeUpdateResultJson(j);
-            if (jsonMode) {
-                std::string s = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-                std::fwrite(s.c_str(), 1, s.size(), stdout);
-                std::fputc('\n', stdout);
-            }
-        }
-        if (!jsonMode) {
-            std::fprintf(stderr, "tsdev_cli: ERROR -- this tool requires administrator privileges. "
-                                 "Run from an elevated terminal (or let the Python wrapper auto-elevate).\n");
-        }
-        return 11;
-    }
-
-    // --pbar validations live here, AFTER the unchanged elevation guard (a
-    // non-elevated caller still gets exit 11 first). The --json conflict is
-    // checked first (it is mode-defining), then the serve restriction.
+    // TS10: no elevation guard -- TSDev/TradeStation run unelevated (Medium
+    // IL) and the workarea is user-writable, so every direct subcommand runs
+    // asInvoker (docs/TS10_PLAN_A_elevation_removal.md). Exit code 11 stays
+    // reserved (never emitted) so scripts parsing "11 = not elevated" do not
+    // silently reinterpret.
+    //
+    // --pbar validations live here, BEFORE subcommand dispatch. The --json
+    // conflict is checked first (it is mode-defining), then the serve
+    // restriction.
     // --pbar + --batch-progress-control is permitted -- no interaction.
     if (pbar && jsonMode) {
         CliResult r;

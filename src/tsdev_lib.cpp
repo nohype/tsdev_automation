@@ -38,6 +38,8 @@
 // public user API.
 #include "tsdev_lib_test_hooks.h"
 
+#include <shlobj.h>           // SHGetKnownFolderPath (workarea fallback)
+
 #include <stdexcept>
 #include <cstring>
 #include <cstdarg>
@@ -281,37 +283,42 @@ const wchar_t* kSupportDlls[] = {
     L"orUI20.dll",
     L"elobjmod.dll",
     L"elwinforms.dll",
-    L"tschartxelobjmdl.dll",
+    L"chartingelobjmod.dll",
     L"ELDebugger.dll"
 };
 
 // CELCompiler object size -- confirmed 0x58 (88 bytes) by Ghidra static
-// analysis of the ordinal-66 alloc wrapper (FUN_10165f70 calls
+// analysis of the ordinal-66 alloc wrapper (FUN_10165840 calls
 // operator_new(0x58)). Workstream M slice M.1: no longer used for allocation
 // (ordinal 66 allocates internally), retained as a documented constant for
 // the confirmed object size. See docs/M1_HANDOFF.md Sec. R-M.1.1; the underlying
 // raw Ghidra note is historical/transient and unavailable in a fresh checkout.
 const size_t kCELCompilerSize = 0x58; // 88 bytes
 
-// Thread-check bypass patches: NOP the INT3 (0xCC -> 0x90) in eleven
+// Thread-check bypass patches: NOP the INT3 (0xCC -> 0x90) in sixteen
 // dispatch helpers so they can be called from any thread, not just the
 // worker thread. Each patch is a single byte.
 //
-// Patch-site resolution is now handled by OrlibResolver::applyPatch
+// Patch-site resolution is handled by OrlibResolver::applyPatch
 // (TVS-B.5) using signature names:
-//   FUN_101d0950_thread_check_INT3 (command 0x0F -- load program)
-//   FUN_101cf5b0_thread_check_INT3 (general dispatch helper)
-//   FUN_101d1fa0_thread_check_INT3 (command 0x17 -- save/commit)
-//   FUN_101d0e80_thread_check_INT3 (command 0x11 -- source-text load)
-//   FUN_101d0c30_thread_check_INT3 (command 0x08 -- type select, _LoadMasterRecsEX@16)
-//   FUN_101d16c0_thread_check_INT3 (command 0x09 -- item retrieval, _LoadMasterRecsEX@16)
-//   FUN_101d0d90_thread_check_INT3 (command 0x07 -- count by types, _LoadMasterRecsEX@16)
-//   FUN_101cfce0_thread_check_INT3 (command 0x0D -- COM interface get)
-//   FUN_101d15c0_thread_check_INT3 (command 0x0D -- local-mode record retrieval)
-//   FUN_101d18c0_thread_check_INT3 (command 0x10 -- BST search non-server mode)
-//   FUN_101c36d0_thread_check_INT3 (verbatim name getter, non-server mode)
+//   FUN_101d3a50_thread_check_INT3 (command 0x0F -- load program)
+//   FUN_101d2630_thread_check_INT3 (general dispatch helper)
+//   FUN_101d4ed0_thread_check_INT3 (command 0x17 -- save/commit)
+//   FUN_101d3f00_thread_check_INT3 (command 0x11 -- source-text load)
+//   FUN_101d3d30_thread_check_INT3 (command 0x08 -- type select, _LoadMasterRecsEX@16)
+//   FUN_101d46c0_thread_check_INT3 (command 0x09 -- item retrieval, _LoadMasterRecsEX@16)
+//   FUN_101d3e90_thread_check_INT3 (command 0x07 -- count by types, _LoadMasterRecsEX@16)
+//   FUN_101d2990_thread_check_INT3 (command 0x0D -- COM interface get)
+//   FUN_101d45c0_thread_check_INT3 (command 0x0D -- local-search fallback)
+//   FUN_101d2a50_thread_check_INT3 (command 0x0D -- _GetMasterRecByType@16)
+//   FUN_101d34a0_thread_check_INT3 (command 0x0D -- server-mode dispatch)
+//   FUN_101d3820_thread_check_INT3 (command 0x0D -- general record query)
+//   FUN_101d33b0_thread_check_INT3 (command 0x19 -- _CreateEntryEX@24)
+//   FUN_101d3c00_thread_check_INT3 (command 0x10 -- BST search alt)
+//   FUN_101d48c0_thread_check_INT3 (command 0x10 -- BST search non-server mode)
+//   FUN_101c8380_thread_check_INT3 (verbatim name getter, non-server mode)
 // The patch metadata (offsets, original/replacement bytes) is encoded
-// in signatures/v9.50.01.3344.json and loaded by the resolver's signature catalog.
+// in signatures/v10.00.12.1507.json and loaded by the resolver's signature catalog.
 
 // Convert a std::wstring to an ANSI (CP_ACP) std::string. Used ONLY for
 // filesystem paths handed to orlib20's ANSI-era APIs -- NEVER for source
@@ -478,8 +485,8 @@ bool callDestroy(CELCompilerDestroyFn fn, void* mem) {
     return ok;
 }
 
-// SEH-protected __fastcall call to DeleteFromTree (FUN_101e4030).
-// FUN_101e4030 is __thiscall: ECX=globalLookup, [ESP+0]=whType,
+// SEH-protected __fastcall call to DeleteFromTree (FUN_101e8f00).
+// FUN_101e8f00 is __thiscall: ECX=globalLookup, [ESP+0]=whType,
 // [ESP+4]=progId, [ESP+8]=flag. RET 12 (3 stack args).
 // We use __fastcall with 5 args: ECX=globalLookup, EDX=unused,
 // [ESP+0]=whType, [ESP+4]=progId, [ESP+8]=flag. RET 12 matches.
@@ -542,7 +549,7 @@ bool callGetWarehouse(GetWarehouseFn fn, int pathParam, void** out) {
     return ok;
 }
 
-// SEH-protected __fastcall call to FUN_101a8360 (delete orchestrator).
+// SEH-protected __fastcall call to FUN_101ae660 (delete orchestrator).
 // __fastcall: ECX=whType, EDX=progId, no stack args, returns void.
 // POD-only (no C++ objects with destructors) so __try is legal.
 TSDEV_SEH_ASM_BEGIN
@@ -567,7 +574,7 @@ bool callDeleteOrchestrator(void* fnPtr, int whType, int progId) {
     return ok;
 }
 
-// SEH-protected __thiscall call to FUN_101cf5b0 (command dispatcher).
+// SEH-protected __thiscall call to FUN_101d2630 (command dispatcher).
 // __thiscall: ECX=warehouse (this), stack=commandId (1 arg, callee cleanup
 // RET 4). POD-only (no C++ objects with destructors) so __try is legal.
 TSDEV_SEH_ASM_BEGIN
@@ -584,7 +591,7 @@ bool callCmdDispatcherImpl(void* fnPtr, void* warehouse, int cmdId) {
     }
 }
 TSDEV_SEH_ASM_END
-// Marker aux = cmdId (0x0D / 0x3B / 0x4E / ... dispatched through FUN_101cf5b0).
+// Marker aux = cmdId (0x0D / 0x3B / 0x4E / ... dispatched through FUN_101d2630).
 bool callCmdDispatcher(void* fnPtr, void* warehouse, int cmdId) {
     dispatchEnter("CmdDispatcher", static_cast<uint32_t>(cmdId));
     bool ok = false;
@@ -597,6 +604,9 @@ bool callCmdDispatcher(void* fnPtr, void* warehouse, int cmdId) {
 // __stdcall, 1 int arg (the production call passes 0). POD-only.
 // The boolean reports only whether the underlying call completed without an
 // SEH exception; the close export has no native return status.
+// NOTE: the export is REMOVED in orlib20 v10 -- this wrapper is dead code on
+// the pinned v10 DLL (m_pCloseWarehouse stays nullptr and closeWarehouse()
+// short-circuits to no-op-true before reaching it).
 bool callCloseWarehouseHelperImpl(CloseWarehouseFn fn, int param) {
     __try {
         fn(param);
@@ -613,10 +623,28 @@ bool callCloseWarehouseHelper(CloseWarehouseFn fn, int param) {
     return ok;
 }
 
-// SEH-protected __thiscall call to FUN_101d0950 (cmd 0x0F dispatch helper).
+// SEH-protected call to GetWorkareaPath (named export, __stdcall, 2 args).
+// Writes the ANSI workarea path into buf (capped at bufsize). POD-only.
+bool callGetWorkareaPathImpl(GetWorkareaPathFn fn, char* buf, int bufsize) {
+    __try {
+        fn(buf, bufsize);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool callGetWorkareaPath(GetWorkareaPathFn fn, char* buf, int bufsize) {
+    dispatchEnter("GetWorkareaPath", static_cast<uint32_t>(bufsize));
+    bool ok = false;
+    __try { ok = callGetWorkareaPathImpl(fn, buf, bufsize); }
+    __finally { dispatchLeave(); }
+    return ok;
+}
+
+// SEH-protected __thiscall call to FUN_101d3a50 (cmd 0x0F dispatch helper).
 // __thiscall: ECX=warehouse (this), stack=typeArray, progId, outParam
 // (3 args, callee cleanup RET 0xC). The outParam must point to a buffer of
-// at least 0x280 bytes (FUN_101d0950 writes to outParam+0x26d on success).
+// at least 0x280 bytes (the helper writes to outParam+0x26d on success).
 // POD-only (no C++ objects with destructors) so __try is legal.
 TSDEV_SEH_ASM_BEGIN
 bool callCmd0FDispatcherImpl(void* fnPtr, void* warehouse, void* typeArray,
@@ -644,7 +672,7 @@ bool callCmd0FDispatcher(void* fnPtr, void* warehouse, void* typeArray,
     return ok;
 }
 
-// SEH-protected __stdcall call to FUN_101d43a0 (type-array builder).
+// SEH-protected __stdcall call to FUN_101d7fa0 (type-array builder).
 // __stdcall: stack=category, outArray (2 args, callee cleanup RET 0x8).
 // POD-only (no C++ objects with destructors) so __try is legal.
 TSDEV_SEH_ASM_BEGIN
@@ -669,7 +697,7 @@ bool callBuildTypeArray(void* fnPtr, int category, int* outArray) {
     return ok;
 }
 
-// SEH-protected __fastcall call to FUN_1000dd30 (CELProgramWriter constructor).
+// SEH-protected __fastcall call to FUN_1000ff80 (CELProgramWriter constructor).
 // __fastcall: ECX=buffer (this), no stack args. POD-only (no C++ objects with
 // destructors) so __try is legal.
 TSDEV_SEH_ASM_BEGIN
@@ -693,11 +721,11 @@ bool callCelProgramWriterCtor(void* fnPtr, void* buffer) {
     return ok;
 }
 
-// SEH-protected __thiscall call to FUN_101cfce0 (cmd 0x0D dispatch helper).
+// SEH-protected __thiscall call to FUN_101d2990 (cmd 0x0D dispatch helper).
 // __thiscall: ECX=warehouse (this), stack=type, param (2 args, callee cleanup
 // RET 8). Returns the COM interface in EAX (or NULL on failure). The caller
 // must store the returned interface back into [warehouse+0x5E] because
-// FUN_101cfce0 clears [warehouse+0x5E] before returning. POD-only (no C++
+// FUN_101d2990 clears [warehouse+0x5E] before returning. POD-only (no C++
 // objects with destructors) so __try is legal.
 TSDEV_SEH_ASM_BEGIN
 bool callCmd0DDispatcherImpl(void* fnPtr, void* warehouse, int typeVal,
@@ -735,18 +763,20 @@ bool callCmd0DDispatcher(void* fnPtr, void* warehouse, int typeVal,
 // FindExistPosFn) come from orlib_resolver.h and are structurally identical
 // to the TsDevLib member typedefs.
 
-// SEH-protected call to OrlibInit (__stdcall, 2 args).
-bool callOrlibInitImpl(OrlibInitFn fn, const char* workDir, int contextId) {
+// SEH-protected call to OrlibInit (__stdcall, 3 args on v10).
+bool callOrlibInitImpl(OrlibInitFn fn, const wchar_t* workDir,
+                       int contextId, int mode) {
     __try {
-        return fn(workDir, contextId) != FALSE;
+        return fn(workDir, contextId, mode) != FALSE;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
-bool callOrlibInit(OrlibInitFn fn, const char* workDir, int contextId) {
+bool callOrlibInit(OrlibInitFn fn, const wchar_t* workDir,
+                   int contextId, int mode) {
     dispatchEnter("OrlibInit", static_cast<uint32_t>(contextId));
     bool ok = false;
-    __try { ok = callOrlibInitImpl(fn, workDir, contextId); }
+    __try { ok = callOrlibInitImpl(fn, workDir, contextId, mode); }
     __finally { dispatchLeave(); }
     return ok;
 }
@@ -1048,7 +1078,7 @@ bool callGetDependencies(GetDependenciesFn fn, int whType, int progId,
 // Workstream M slice M.4: linker-based reverse-dependency helpers.
 // ============================================================================
 
-// SEH-protected call to Ordinal_28 (partial-record copy, RVA 0x1A03F0).
+// SEH-protected call to Ordinal_28 (partial-record copy, RVA 0x1A6340).
 // __stdcall, 4 args (category, progId, flag, outBuf). Returns 1 on success
 // and writes a 0x10A-byte partial record into outBuf. POD-only.
 typedef unsigned int (__stdcall *Ordinal28Fn)(int category, int progId,
@@ -1070,7 +1100,7 @@ bool callOrd28(Ordinal28Fn fn, int category, int progId, int flag,
     return ok;
 }
 
-// SEH-protected call to Ordinal_70 (release refcounted record, RVA 0x15DF30).
+// SEH-protected call to Ordinal_70 (release refcounted record, RVA 0x15E390).
 // __stdcall, 2 args (rec, flag). POD-only.
 typedef int (__stdcall *Ordinal70Fn)(void* rec, int flag);
 struct Ord70SehResult { int result; };
@@ -1088,7 +1118,7 @@ bool callOrd70(Ordinal70Fn fn, void* rec, int flag, Ord70SehResult* out) {
     return ok;
 }
 
-// SEH-protected call to Ordinal_69 (link module, RVA 0x1A3E00).
+// SEH-protected call to Ordinal_69 (link module, RVA 0x1A9FB0).
 // __cdecl (RET C3, NOT RET 0xC -- caller cleans up 12 bytes), 3 args
 // (category, progId, partialBuf). Returns a linked record pointer
 // (refcounted -- release via Ordinal_70) or 0 on failure.
@@ -1350,30 +1380,30 @@ std::vector<DepListEntry> parseDepList(const unsigned char* buf, size_t bufLen) 
 }
 
 // DEAD CODE -- retained for reference. Superseded by callBstSearchWrapper +
-// callVerbatimNameGetter. FUN_101a42d0 returns the ProgId (not the name) in
-// non-server mode (DAT_1023aa8f == 0, which is our case). The name-index
-// lookup calls FUN_101d05e0 + FUN_101c36d0 directly instead.
+// callVerbatimNameGetter. FUN_101aa720 returns the ProgId (not the name) in
+// non-server mode (DAT_1024405f == 0, which is our case). The name-index
+// lookup calls FUN_101d37d0 + FUN_101c8380 directly instead.
 //
-// SEH-protected __fastcall call to FUN_101a42d0 (find item + get verbatim name).
+// SEH-protected __fastcall call to FUN_101aa720 (find item + get verbatim name).
 // __fastcall: ECX=searchName (char*), EDX=componentType (int).
 // Stack args (pushed right-to-left): outVerbatimName (char**), warehouse (void*).
 // Callee cleans 2 stack DWORDs (RET 0x8). Returns 0xFFFFFFFF if not found.
 //
-// Two return conventions depending on the global DAT_1023aa8f (server-mode flag):
-//   Server mode (DAT_1023aa8f == 1): return value = warehouse pointer (success);
+// Two return conventions depending on the global DAT_1024405f (server-mode flag):
+//   Server mode (DAT_1024405f == 1): return value = warehouse pointer (success);
 //       the verbatim name is written to *outVerbatimName. The search is by
 //       *warehouse (an ID), NOT by name -- the name is only used for a final
 //       confirmation comparison. This path is NOT suitable for name-based lookup.
-//   Non-server mode (DAT_1023aa8f != 1): return value = char* to the verbatim
+//   Non-server mode (DAT_1024405f != 1): return value = char* to the verbatim
 //       stored name (success); *outVerbatimName is NOT written. The search is
-//       by name via FUN_101d05e0 (BST + file-based fallback).
+//       by name via FUN_101d37d0 (BST + file-based fallback).
 //
-// We use the non-server path (do NOT force DAT_1023aa8f) so the search is by
+// We use the non-server path (do NOT force DAT_1024405f) so the search is by
 // name. The caller must check both result and verbatimName: if verbatimName is
 // null, the return value itself is the name pointer (non-server path).
 // POD-only (no C++ objects with destructors) so __try is legal under MSVC.
 struct FindItemGetNameSehResult {
-    int result;         // return value of FUN_101a42d0
+    int result;         // return value of FUN_101aa720
     char* verbatimName; // output name pointer (server mode only; null in non-server)
 };
 TSDEV_SEH_ASM_BEGIN
@@ -1411,7 +1441,7 @@ bool callFindItemGetName(void* fnPtr, const char* searchName, int componentType,
     return ok;
 }
 
-// SEH-protected __thiscall call to FUN_101d05e0 (BST search wrapper).
+// SEH-protected __thiscall call to FUN_101d37d0 (BST search wrapper).
 // __thiscall: ECX=warehouse, stack=(typeFilter, name, *outNode), RET 0xC.
 // Returns bool (1=found, 0=not found). Stores node pointer in *outNode.
 // POD-only (no C++ objects with destructors) so __try is legal under MSVC.
@@ -1448,7 +1478,7 @@ bool callBstSearchWrapper(void* fnPtr, void* warehouse, int* typeFilter,
     return ok;
 }
 
-// SEH-protected __fastcall call to FUN_101c36d0 (verbatim name getter).
+// SEH-protected __fastcall call to FUN_101c8380 (verbatim name getter).
 // __fastcall: ECX=node pointer, no stack args, RET. Returns char* to the
 // verbatim stored name at node+0x1D.
 // POD-only (no C++ objects with destructors) so __try is legal under MSVC.
@@ -1573,10 +1603,12 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
             "tsdev: orlib20.dll not found at <root>\\Program\\orlib20.dll");
     }
 
-    // 3. Derive member paths from the resolved root.
+    // 3. Derive the Program dir from the resolved root. The workarea paths
+    //    (m_myWorkBin / m_wrkPath) are resolved LATER, after orlib20 is
+    //    loaded -- v10 moved the TSDev library out of the install tree to
+    //    <Documents>\TradeStation 10.0\EasyLanguage\WorkArea, resolved via
+    //    the GetWorkareaPath export (see step 8b below).
     m_tsProgramDir = m_tsRoot + L"\\Program";
-    m_myWorkBin    = toNarrow(m_tsRoot + L"\\MyWork\\Bin");
-    m_wrkPath      = toNarrow(m_tsRoot + L"\\MyWork\\MWRKArea.wrk");
 
     // 4. Point the loader at the TS Program directory so orlib20.dll and its
     //    dependencies resolve.
@@ -1635,7 +1667,16 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
     m_pCreateEntry    = m_resolver->resolveCreateEntryEX();
     m_pSaveModuleNew  = m_resolver->resolveSaveModuleNew();
     m_pVerifyModule   = m_resolver->resolveVerifyModuleNew();
-    m_pCloseWarehouse = m_resolver->resolveCloseWarehouse();
+    // _CloseWarehouseForCurrentThreadAndPath@4 is REMOVED in v10 -- per
+    // docs/TS10_PLAN_B_compat.md Sec. 4, closeWarehouse() is then a
+    // successful no-op (process exit is the real teardown; an attached
+    // client holds +7 m_nLock for its lifetime regardless, so the close
+    // could never release it anyway). nullptr -> no-op-true.
+    try {
+        m_pCloseWarehouse = m_resolver->resolveCloseWarehouse();
+    } catch (const OrlibResolverError&) {
+        m_pCloseWarehouse = nullptr;
+    }
     m_loadTextFileEx  = (LoadTextFileExFn)m_resolver->resolveExport("_LoadTextFileEX@16");
     m_loadMasterRecsEx = (LoadMasterRecsExFn)m_resolver->resolveExport("_LoadMasterRecsEX@16");
     m_getMasterRecByType = (GetMasterRecByTypeFn)m_resolver->resolveExport("_GetMasterRecByType@16");
@@ -1647,13 +1688,64 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
     m_deleteDependencyList = (DeleteDependencyListFn)m_resolver->resolveExport("_DeleteDependencyList@4");
 
     // Workstream M slice M.4: linker-based reverse-dependency enumeration.
-    // Ordinal_28 (RVA 0x1A03F0), Ordinal_70 (RVA 0x15DF30), and ordinal 85
-    // (the linker, FUN_101a3340). The linker is a __fastcall/__stdcall hybrid
+    // Ordinal_28 (RVA 0x1A6340), Ordinal_70 (RVA 0x15E390), and ordinal 85
+    // (the linker, FUN_101a9290). The linker is a __fastcall/__stdcall hybrid
     // and is invoked via an inline-asm wrapper.
     m_ord28 = reinterpret_cast<Ordinal28Fn>(m_resolver->resolveExportByOrdinal(28));
     m_ord69 = reinterpret_cast<Ordinal69Fn>(m_resolver->resolveExportByOrdinal(69));
     m_ord70 = reinterpret_cast<Ordinal70Fn>(m_resolver->resolveExportByOrdinal(70));
     m_linkerRaw = (void*)m_resolver->resolveExportByOrdinal(85);
+
+    // 8b. Resolve the v10 workarea path. The TSDev library moved out of the
+    //     install tree in v10: <Documents>\TradeStation 10.0\EasyLanguage\
+    //     WorkArea (Bin\ + *.wrk; docs/evidence/ts10/install_and_paths.md).
+    //     orlib20's named export GetWorkareaPath is verified callable
+    //     pre-OrlibInit from a bare process (probes/WaPath.cs) and returns
+    //     the configured path as ANSI text. Fallback: the conventional
+    //     Documents path (FOLDERID_Documents).
+    {
+        std::wstring workarea;
+        try {
+            GetWorkareaPathFn waFn = reinterpret_cast<GetWorkareaPathFn>(
+                m_resolver->resolveExport("GetWorkareaPath"));
+            char buf[MAX_PATH * 2] = {0};
+            TSDEV_DIAG_LOG("init.GetWorkareaPath.enter", "bufsize=%d",
+                           static_cast<int>(sizeof(buf)));
+            if (callGetWorkareaPath(waFn, buf, static_cast<int>(sizeof(buf)))
+                    && buf[0] != '\0') {
+                int wlen = MultiByteToWideChar(CP_ACP, 0, buf, -1,
+                                               nullptr, 0);
+                if (wlen > 1) {
+                    std::wstring w(static_cast<size_t>(wlen - 1), L'\0');
+                    MultiByteToWideChar(CP_ACP, 0, buf, -1, &w[0], wlen - 1);
+                    workarea = w;
+                }
+            }
+            TSDEV_DIAG_LOG("init.GetWorkareaPath.leave", "buf='%s'", buf);
+        } catch (const OrlibResolverError&) {
+            TSDEV_DIAG_LOG("init.GetWorkareaPath.leave", "ok=0 resolve");
+        }
+        if (workarea.empty()) {
+            PWSTR docs = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0,
+                                               nullptr, &docs))) {
+                workarea = std::wstring(docs) +
+                    L"\\TradeStation 10.0\\EasyLanguage\\WorkArea";
+                CoTaskMemFree(docs);
+            }
+        }
+        if (workarea.empty()) {
+            throw std::runtime_error(
+                "tsdev: could not resolve the TS 10.0 workarea path "
+                "(GetWorkareaPath export failed and FOLDERID_Documents "
+                "is unavailable)");
+        }
+        while (!workarea.empty() && workarea.back() == L'\\') {
+            workarea.pop_back();
+        }
+        m_myWorkBin = toNarrow(workarea + L"\\Bin");
+        m_wrkPath   = toNarrow(workarea + L"\\MWRKArea.wrk");
+    }
 
     // 9. Resolve the signature-based internal functions via resolver
     //    (replaces old base-address + RVA arithmetic).
@@ -1666,7 +1758,7 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
     m_pCELCompilerAlloc   = m_resolver->resolveCELCompilerAlloc();
     m_pCELCompilerDestroy = m_resolver->resolveCELCompilerDestroy();
     // Workstream M slice M.3: resolve the 0x40A notification sender
-    // (orlib20 ordinal 57 = FUN_101526f0). Used by verifyModule() (success
+    // (orlib20 ordinal 57 = FUN_10151de0). Used by verifyModule() (success
     // path) and deleteEntry() (success path, category != 4) to post the
     // library-change notification, matching TSDev's Frida-confirmed
     // ordering. The category != 4 gate is specifically the read-only Function
@@ -1698,11 +1790,11 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
     applyThreadCheckPatches();
 
     // 12. Initialize orlib20 (SEH-protected -- AC3).
-    TSDEV_DIAG_LOG("init.OrlibInit.enter", "args=(NULL,1)");
-    if (!callOrlibInit(m_pOrlibInit, NULL, 1)) {
+    TSDEV_DIAG_LOG("init.OrlibInit.enter", "args=(NULL,1,0)");
+    if (!callOrlibInit(m_pOrlibInit, NULL, 1, 0)) {
         TSDEV_DIAG_LOG("init.OrlibInit.leave", "ok=0");
         throw std::runtime_error(
-            "tsdev: OrlibInit(NULL, 1) raised SEH exception or returned FALSE");
+            "tsdev: OrlibInit(NULL, 1, 0) raised SEH exception or returned FALSE");
     }
     m_orlibInitialized = true;
     TSDEV_DIAG_LOG("init.OrlibInit.leave", "ok=1");
@@ -2110,7 +2202,7 @@ std::string TsDevLib::getSource(ComponentType type, const std::string& name) {
     unsigned char masterRec[0x10A] = {};
     GetMasterRecByTypeSehResult mrSeh;
     // Sec. 7.1 diag: _GetMasterRecByType@16 dispatches worker cmd 0x0D
-    // (FUN_101d15c0) internally -- bracket the call (get-source path).
+    // (FUN_101d2a50) internally -- bracket the call (get-source path).
     TSDEV_DIAG_LOG("dispatch.GetMasterRecByType.enter",
                    "cat=%d progId=%d when=get-source", getCategory(type),
                    progId);
@@ -2252,11 +2344,11 @@ EnumerateResult TsDevLib::enumerateRecords(ComponentType type,
     // is not proof of existence. The lookup is the warehouse name-index
     // path:
     //
-    // FUN_101a42d0 returns the ProgId (not the name) in non-server mode
-    // (DAT_1023aa8f == 0, which is our case), so we call FUN_101d05e0
-    // (BST search) + FUN_101c36d0 (name getter) directly. This is the same
-    // path FUN_101a42d0 takes in server mode, but we bypass the
-    // server/non-server branch since FUN_101c36d0 works in both modes.
+    // FUN_101aa720 returns the ProgId (not the name) in non-server mode
+    // (DAT_1024405f == 0, which is our case), so we call FUN_101d37d0
+    // (BST search) + FUN_101c8380 (name getter) directly. This is the same
+    // path FUN_101aa720 takes in server mode, but we bypass the
+    // server/non-server branch since FUN_101c8380 works in both modes.
     // The stored name comes from the WAREHOUSE, not from source text
     // (HARD RULE 0).
     //
@@ -2281,15 +2373,15 @@ EnumerateResult TsDevLib::enumerateRecords(ComponentType type,
             // index cannot be searched at all.
             mechanismOk = false;
         } else {
-            // Build the type filter array via FUN_101d43a0 (same as
-            // FUN_101a42d0 does internally). FUN_101d43a0 is __stdcall:
+            // Build the type filter array via FUN_101d7fa0 (same as
+            // FUN_101aa720 does internally). FUN_101d7fa0 is __stdcall:
             // arg1=category, arg2=*outBuf, RET 0x8. Returns outBuf pointer.
             int typeFilterBuf[16] = {};
             if (!callBuildTypeArray(m_pBuildTypeArray, category,
                                     typeFilterBuf)) {
                 mechanismOk = false;  // SEH in the type-filter build
             } else {
-                // Call FUN_101d05e0 (BST search wrapper).
+                // Call FUN_101d37d0 (BST search wrapper).
                 // __thiscall: ECX=warehouse, stack=(typeFilter, name, *outNode),
                 // RET 0xC. Returns bool (1=found, 0=not found). Stores BST node
                 // pointer in *outNode.
@@ -2308,7 +2400,7 @@ EnumerateResult TsDevLib::enumerateRecords(ComponentType type,
                     // with NO node, which falls through below.)
                     mechanismOk = false;
                 } else if (bstResult != 0 && nodePtr) {
-                    // Call FUN_101c36d0 (verbatim name getter).
+                    // Call FUN_101c8380 (verbatim name getter).
                     // __fastcall: ECX=node pointer, no stack args, RET.
                     // Returns char* to the verbatim stored name at node+0x1D.
                     const char* verbatim = nullptr;
@@ -2353,7 +2445,7 @@ bool TsDevLib::listItems(ComponentType type,
     if (myWorkDir.empty()) {
         tsdev_log_message(TsDevLogLevel::Warning,
                           "tsdev: listItems: %s\n", "mywork_unresolved");
-        return false;  // MyWork dir unresolved: WHouseEx Create=1 must never
+        return false;  // workarea dir unresolved: WHouseEx Create=1 must never
                        // run against an unresolved/guessed path
     }
     try {
@@ -2379,9 +2471,9 @@ std::string TsDevLib::verifyModule(ComponentType type, int progId,
     // Workstream M slice M.1 -- TSDev-parity CELCompiler lifecycle.
     //
     // TSDev (FUN_00451800 / FUN_004D9480) allocates+constructs the
-    // 0x58-byte CELCompiler via orlib20 ordinal export 66 (FUN_10165f70 =
-    // operator_new(0x58) + ctor FUN_10165a00) and destructs+frees via
-    // ordinal 67 (FUN_10165fd0 = dtor FUN_10165ac0 + operator
+    // 0x58-byte CELCompiler via orlib20 ordinal export 66 (FUN_10165840 =
+    // operator_new(0x58) + inlined ctor body) and destructs+frees via
+    // ordinal 67 (FUN_10165900 = member-dtor helper calls + operator
     // delete(p, 0x58)). The CLI MUST NOT separately malloc/memset the
     // object (ordinal 66 does both) and MUST NOT std::free the pointer
     // after ordinal 67 (that would double-free).
@@ -2480,7 +2572,7 @@ std::string TsDevLib::verifyModule(ComponentType type, int progId,
     // M.4b.1 DEBUG: Trace warehouse state around _VerifyModule_New.
     // cmd 0x13 (dispatched inside _VerifyModule_New via FUN_101a9a90)
     // uses warehouse+0x5E (IProgram) and checks warehouse+0xB2.
-    // M.4b.1 DEBUG (DB-population probe): FUN_101d0950 (cmd 0x0F dispatcher)
+    // M.4b.1 DEBUG (DB-population probe): FUN_101d3a50 (cmd 0x0F dispatcher)
     // checks warehouse+0xAE != 0 before dispatching cmd 0x0F, which writes
     // the dependency DB used by cmd 0x3B (Callers). If 0xAE is NULL here,
     // cmd 0x0F is skipped and the DB stays empty (zero callers for all).
@@ -2520,7 +2612,7 @@ std::string TsDevLib::verifyModule(ComponentType type, int progId,
 
     // M.4b.1 DEBUG: Trace warehouse state after _VerifyModule_New.
     // Also re-read warehouse+0xAE to see whether verify (which calls
-    // FUN_101d0950 -> cmd 0x0F inside CompileText) sets it.
+    // FUN_101d3a50 -> cmd 0x0F inside CompileText) sets it.
     {
         void* wh = nullptr;
         if (callGetWarehouse(reinterpret_cast<GetWarehouseFn>(m_pGetWarehouse), 0, &wh) && wh) {
@@ -2580,7 +2672,7 @@ std::string TsDevLib::verifyModule(ComponentType type, int progId,
             //     Function-subtype/Function) immediately after _VerifyModule_New
             //     succeeds and the module is linked. It sets warehouse+0x12 =
             //     category and warehouse+0x16 = ProgId, then dispatches cmd 0x0D
-            //     through FUN_101cf5b0. The worker loads the program record and
+            //     through FUN_101d2630. The worker loads the program record and
             //     fires WHServer.exe COM events that cause orchart.exe to
             //     recalculate applied dependent indicators. Without this,
             //     modifying a function does not immediately trigger chart
@@ -2665,7 +2757,7 @@ std::string TsDevLib::verifyModule(ComponentType type, int progId,
                     char newRec[0x10A] = {};
                     GetMasterRecByTypeSehResult gmSeh;
                     // Sec. 7.1 diag: _GetMasterRecByType@16 dispatches worker cmd
-                    // 0x0D (FUN_101d15c0) internally -- bracket the call.
+                    // 0x0D (FUN_101d2a50) internally -- bracket the call.
                     TSDEV_DIAG_LOG("dispatch.GetMasterRecByType.enter",
                                    "cat=%d progId=%d when=contract-check",
                                    rootCategory, progId);
@@ -2830,7 +2922,7 @@ void TsDevLib::refreshCache() {
     // Step 1: Get the warehouse. If [warehouse+0x5E] (IWHouse interface)
     //         is null, dispatch cmd 0x0F to initialize it.
     // Step 2: Set [warehouse+0x12] = 0xC and dispatch cmd 0x4E
-    //         (FUN_101cf5b0) to notify the worker thread.
+    //         (FUN_101d2630) to notify the worker thread.
     //
     // Note: This refreshes the IWHouse interface at [warehouse+0x5E] but
     // does NOT refresh the COM server enumeration cache at [warehouse+0xAE]
@@ -2838,7 +2930,7 @@ void TsDevLib::refreshCache() {
     // FindExistPos (which uses the in-memory BST) but not to
     // _LoadMasterRecsEX@16's get-all-records method. Name lookup
     // (enumerateRecords) handles this by searching the in-memory BST name
-    // index (FUN_101d05e0 + FUN_101c36d0) with the ProgId from FindExistPos
+    // index (FUN_101d37d0 + FUN_101c8380) with the ProgId from FindExistPos
     // -- never through the record buffer, which carries no stored name
     // (docs/KNOWLEDGE_BASE.md Sec. 22/23).
 
@@ -2894,12 +2986,12 @@ void TsDevLib::refreshCache() {
     }
 
     // Step 2: Set [warehouse+0x12] = 0xC and dispatch cmd 0x4E.
-    // (The previous Step 2 -- dispatching cmd 0x0D via FUN_101cfce0 to
+    // (The previous Step 2 -- dispatching cmd 0x0D via FUN_101d2990 to
     // obtain a fresh COM interface -- has been removed. In our CLI context
     // the COM server cannot provide a fresh interface, so cmd 0x0D
     // returns null and clears [warehouse+0x5E], making it useless.
     // _GetMasterRecByType@16 dispatches cmd 0x0D via a DIFFERENT path
-    // (FUN_101d15c0) and returns a single warehouse record by ProgId.)
+    // (FUN_101d2a50) and returns a single warehouse record by ProgId.)
     *reinterpret_cast<int*>(wh + 0x12) = 0xC;
     // Sec. 7.1 diag: enter/leave around the cmd 0x4E (cache refresh) dispatch
     // call site. [wh+0x4E] is the worker HRESULT (docs/KNOWLEDGE_BASE.md Sec. 2)
@@ -3119,7 +3211,7 @@ std::vector<TsDevLib::ReverseDependent> TsDevLib::enumerateReverseDependents(
 // Read-only: does NOT compile, verify, or modify any item.
 //
 // The cmd 0x0D path is the RAW cmd 0x0D via callCmdDispatcher
-// (FUN_101cf5b0), NOT the _GetMasterRecByType@16 side-effect. This most
+// (FUN_101d2630), NOT the _GetMasterRecByType@16 side-effect. This most
 // closely matches TSDev's FUN_004d7040 (Sec. 9.1), which sets warehouse+0x12 =
 // type and warehouse+0x16 = ProgId, then dispatches cmd 0x0D. The raw path
 // leaves the root CELProgram record pointer at warehouse+0x5e, which cmd
@@ -3195,7 +3287,7 @@ std::vector<TsDevLib::CallerInfo> TsDevLib::enumerateCallersByProgId(
     refreshCache();
 
     // Step 3: Dispatch cmd 0x0F (LoadProgram) via callCmd0FDispatcher
-    // (FUN_101d0950) to load the program binary and establish a fully-loaded
+    // (FUN_101d3a50) to load the program binary and establish a fully-loaded
     // IProgram at warehouse+0x5E.
     //
     // ROOT CAUSE (M.4b.1, confirmed via Ghidra + dynamic test 2026-08-28):
@@ -3206,13 +3298,13 @@ std::vector<TsDevLib::CallerInfo> TsDevLib::enumerateCallersByProgId(
     // SafeArray. The UI path (FUN_101a84e0) dispatches cmd 0x0F before
     // cmd 0x3B; the CLI was dispatching cmd 0x0D instead.
     //
-    // cmd 0x0F must be dispatched via the specialized FUN_101d0950 (not the
-    // generic FUN_101cf5b0), because FUN_101d0950 creates the SafeArray
+    // cmd 0x0F must be dispatched via the specialized FUN_101d3a50 (not the
+    // generic FUN_101d2630), because FUN_101d3a50 creates the SafeArray
     // payload via FUN_101d1010(ProgId) and sets warehouse+0x1E=0x2000 before
     // signaling the worker. The generic dispatcher skips this setup and
     // returns E_INVALIDARG (confirmed by dynamic test: status=0x80070057).
     //
-    // +0x5E survival: FUN_101d0950 does NOT clear warehouse+0x5E -- it only
+    // +0x5E survival: FUN_101d3a50 does NOT clear warehouse+0x5E -- it only
     // reads it (to copy into the prog_writer via FUN_101c4ab0). The cleanup
     // that clears +0x5E (FUN_101c0fd0 -> FUN_101c0ca0 -> FUN_101c69b0) is the
     // caller's responsibility. We do NOT call that cleanup here, so +0x5E
@@ -3511,6 +3603,14 @@ void TsDevLib::traverseReverseDependents(
 }
 
 bool TsDevLib::closeWarehouse() {
+    // v10: _CloseWarehouseForCurrentThreadAndPath@4 was removed from orlib20.
+    // With no export to call, close is a successful no-op per
+    // docs/TS10_PLAN_B_compat.md Sec. 4 -- callers (post-delete flush,
+    // recycle-engine gate) proceed exactly as on a successful close.
+    if (!m_pCloseWarehouse) {
+        TSDEV_DIAG_LOG("dispatch.CloseWarehouse.skip", "reason=no-export");
+        return true;
+    }
     // Sec. 7.1 diag (review F5b): bracket the CloseWarehouse crossing -- the RCA
     // (Sec. 7.3d) names closeWarehouse as a crash/hang window, and a hang here
     // previously ended the log unnamed.
@@ -3584,17 +3684,17 @@ bool TsDevLib::deleteEntry(ComponentType type, const std::string& name,
     }
 
     // ------------------------------------------------------------------
-    // 2. Call FUN_101a8360 -- the TSDev UI delete orchestrator.
+    // 2. Call FUN_101ae660 -- the TSDev UI delete orchestrator.
     //    __fastcall: ECX=whType, EDX=progId, no stack args.
     //
     //    This function replicates the exact UI delete path:
-    //      a. GetWarehouse + PrepareWhType + FUN_101d0950 (command 0x0F)
+    //      a. GetWarehouse + PrepareWhType + FUN_101d3a50 (command 0x0F)
     //         to load the program from the warehouse.
     //      b. FUN_101c26d0 to set up the program context.
     //      c. Loop through items: FUN_101c4990 (command 0x32 = get progId),
     //         FUN_101c2e90 (command 0x33 = get name), FUN_101a4f90.
     //      d. FUN_101a84e0(whType, progId, 1) -- the actual delete:
-    //         - FUN_101d0950 (command 0x0F) to load the program.
+    //         - FUN_101d3a50 (command 0x0F) to load the program.
     //         - FUN_101c8110 to mark the program as deleted (flag bit 0 = 0).
     //         - FUN_101c28d0 for recursive child traversal.
     //         - For each child: FUN_101c8110 + CELProgramWriter cleanup.
@@ -3602,21 +3702,21 @@ bool TsDevLib::deleteEntry(ComponentType type, const std::string& name,
     //      e. FUN_101c09f0(0xb) and FUN_101c09f0(0xc) for strategy types --
     //         sends command 0x4E to reset caches.
     //      f. FUN_101c2e90 + FUN_101c4990 to get current state.
-    //      g. FUN_101d1fa0 -- sends command 0x17 (SAVE/COMMIT).
+    //      g. FUN_101d4ed0 -- sends command 0x17 (SAVE/COMMIT).
     //      h. CELProgramWriter final cleanup.
     //
-    //    The thread-check INT3 instructions in FUN_101d0950, FUN_101cf5b0,
-    //    and FUN_101d1fa0 have been patched to NOPs (see constructor step 4b),
+    //    The thread-check INT3 instructions in FUN_101d3a50, FUN_101d2630,
+    //    and FUN_101d4ed0 have been patched to NOPs (see constructor step 4b),
     //    so these functions can be called from our thread.
     // ------------------------------------------------------------------
     void* deleteOrchestrator = m_pDeleteOrchestrator;
 
-    TSDEV_DBG("tsdev: deleteEntry -- calling FUN_101a8360"
+    TSDEV_DBG("tsdev: deleteEntry -- calling FUN_101ae660"
               " (deleteOrchestrator=%p, whType=%d, progId=%d)\n",
               deleteOrchestrator, category, progId);
 
     // Sec. 7.1 diag (review F5b): bracket the delete-orchestrator crossing
-    // (FUN_101a8360 internally dispatches cmd 0x0F / 0x17 etc. -- the RCA's
+    // (FUN_101ae660 internally dispatches cmd 0x0F / 0x17 etc. -- the RCA's
     // delete path; previously unbracketed).
     TSDEV_DIAG_LOG("dispatch.DeleteOrchestrator.enter",
                    "cat=%d progId=%d", category, progId);
@@ -3624,7 +3724,7 @@ bool TsDevLib::deleteEntry(ComponentType type, const std::string& name,
     TSDEV_DIAG_LOG("dispatch.DeleteOrchestrator.leave",
                    "cat=%d progId=%d ok=%d", category, progId, ok ? 1 : 0);
 
-    TSDEV_DBG("tsdev: deleteEntry -- FUN_101a8360 returned %s\n",
+    TSDEV_DBG("tsdev: deleteEntry -- FUN_101ae660 returned %s\n",
               ok ? "true" : "false (SEH exception)");
 
     if (!ok) {
@@ -3773,7 +3873,7 @@ bool TsDevLib::deleteEntry(ComponentType type, const std::string& name,
     //    the notification is silently skipped (R-M.3.3 error semantics),
     //    but the hook still fires (it captures the intent to send).
     //
-    //    NOTE: this deleteEntry() implementation calls FUN_101a8360 (the
+    //    NOTE: this deleteEntry() implementation calls FUN_101ae660 (the
     //    TSDev UI delete orchestrator), NOT FUN_10159dd0 / FUN_10159ae0
     //    (the orlib20 delete export that internally sends 0x40A). The
     //    orchestrator path does NOT emit 0x40A on its own, so an explicit
@@ -3938,9 +4038,9 @@ void TsDevLib::applyThreadCheckPatches() {
     m_threadCheckRvas[0] = tc1.patchRva;
     m_threadCheckOriginalBytes[0] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[0]);
-    m_resolver->applyPatch("FUN_101d0950_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d3a50_thread_check_INT3");
     m_patchesApplied = true;
-    // Cache FUN_101d0950's entry point (base + sigMatchRva) for use by
+    // Cache FUN_101d3a50's entry point (base + sigMatchRva) for use by
     // refreshCache(). sigMatchRva is the containing function entry RVA.
     m_pCmd0FDispatcher = reinterpret_cast<void*>(
         m_resolver->baseAddress() + tc1.sigMatchRva);
@@ -3949,9 +4049,9 @@ void TsDevLib::applyThreadCheckPatches() {
     m_threadCheckRvas[1] = tc2.patchRva;
     m_threadCheckOriginalBytes[1] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[1]);
-    m_resolver->applyPatch("FUN_101cf5b0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d2630_thread_check_INT3");
     m_patchesApplied = true;
-    // Cache FUN_101cf5b0's entry point (base + sigMatchRva) for use by
+    // Cache FUN_101d2630's entry point (base + sigMatchRva) for use by
     // refreshCache(). sigMatchRva is the containing function entry RVA.
     m_pCmdDispatcher = reinterpret_cast<void*>(
         m_resolver->baseAddress() + tc2.sigMatchRva);
@@ -3960,99 +4060,147 @@ void TsDevLib::applyThreadCheckPatches() {
     m_threadCheckRvas[2] = tc3.patchRva;
     m_threadCheckOriginalBytes[2] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[2]);
-    m_resolver->applyPatch("FUN_101d1fa0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d4ed0_thread_check_INT3");
     m_patchesApplied = true;
 
     // Thread-check 4: command 0x11 (source-text load, reached from
     // _LoadTextFileEX@16). No dedicated resolveThreadCheck4() convenience
     // method exists yet, so resolve the patch site directly via the public
     // resolvePatchSite() API (same underlying mechanism as the wrappers above).
-    PatchSiteDescriptor tc4 = m_resolver->resolvePatchSite("FUN_101d0e80_thread_check_INT3");
+    PatchSiteDescriptor tc4 = m_resolver->resolvePatchSite("FUN_101d3f00_thread_check_INT3");
     m_threadCheckRvas[3] = tc4.patchRva;
     m_threadCheckOriginalBytes[3] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[3]);
-    m_resolver->applyPatch("FUN_101d0e80_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d3f00_thread_check_INT3");
     m_patchesApplied = true;
 
     // Thread-check 5: command 0x08 (type select, used by _LoadMasterRecsEX@16).
-    PatchSiteDescriptor tc5 = m_resolver->resolvePatchSite("FUN_101d0c30_thread_check_INT3");
+    PatchSiteDescriptor tc5 = m_resolver->resolvePatchSite("FUN_101d3d30_thread_check_INT3");
     m_threadCheckRvas[4] = tc5.patchRva;
     m_threadCheckOriginalBytes[4] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[4]);
-    m_resolver->applyPatch("FUN_101d0c30_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d3d30_thread_check_INT3");
     m_patchesApplied = true;
 
     // Thread-check 6: command 0x09 (item retrieval, conditionally used by
     // _LoadMasterRecsEX@16 in headless/local mode). Applied defensively.
-    PatchSiteDescriptor tc6 = m_resolver->resolvePatchSite("FUN_101d16c0_thread_check_INT3");
+    PatchSiteDescriptor tc6 = m_resolver->resolvePatchSite("FUN_101d46c0_thread_check_INT3");
     m_threadCheckRvas[5] = tc6.patchRva;
     m_threadCheckOriginalBytes[5] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[5]);
-    m_resolver->applyPatch("FUN_101d16c0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d46c0_thread_check_INT3");
     m_patchesApplied = true;
 
     // Thread-check 7: command 0x07 (count by types, used by _LoadMasterRecsEX@16
     // when filterMode != 0). enumerateRecords uses filterMode=1 to include all
     // records without the filterMode=0 flag filter that excludes newly created
     // entries.
-    PatchSiteDescriptor tc7 = m_resolver->resolvePatchSite("FUN_101d0d90_thread_check_INT3");
+    PatchSiteDescriptor tc7 = m_resolver->resolvePatchSite("FUN_101d3e90_thread_check_INT3");
     m_threadCheckRvas[6] = tc7.patchRva;
     m_threadCheckOriginalBytes[6] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[6]);
-    m_resolver->applyPatch("FUN_101d0d90_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d3e90_thread_check_INT3");
     m_patchesApplied = true;
 
     // Thread-check 8: command 0x0D (COM interface get, used by refreshCache
     // to obtain the correct [warehouse+0x5E] interface that sees newly
-    // created records). The UI flow (FUN_101a8360 -> FUN_101c50b0) uses
+    // created records). The UI flow (FUN_101ae660 -> FUN_101c50b0) uses
     // cmd 0x0D to get this interface; cmd 0x0F gets a different (stale)
     // interface that does not reflect in-session creates.
-    PatchSiteDescriptor tc8 = m_resolver->resolvePatchSite("FUN_101cfce0_thread_check_INT3");
+    PatchSiteDescriptor tc8 = m_resolver->resolvePatchSite("FUN_101d2990_thread_check_INT3");
     m_threadCheckRvas[7] = tc8.patchRva;
     m_threadCheckOriginalBytes[7] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[7]);
-    m_resolver->applyPatch("FUN_101cfce0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d2990_thread_check_INT3");
     m_patchesApplied = true;
-    // Cache FUN_101cfce0's entry point for use by refreshCache().
+    // Cache FUN_101d2990's entry point for use by refreshCache().
     m_pCmd0DDispatcher = reinterpret_cast<void*>(
         m_resolver->baseAddress() + tc8.sigMatchRva);
 
-    // Thread-check 9: command 0x0D local-mode dispatcher (FUN_101d15c0),
-    // used by _GetMasterRecByType@16 to get a single warehouse record by
-    // ProgId. This is a DIFFERENT function from FUN_101cfce0 (thread-check
-    // 8) -- FUN_101d15c0 is the local-mode path inside FUN_101cfe00, while
-    // FUN_101cfce0 is the COM interface resolver. Both dispatch cmd 0x0D
-    // but through different code paths. The INT3 is at offset 84.
-    PatchSiteDescriptor tc9 = m_resolver->resolvePatchSite("FUN_101d15c0_thread_check_INT3");
+    // Thread-check 9: command 0x0D local-search-fallback dispatcher
+    // (FUN_101d45c0) -- reached via FUN_101e8620's BST-miss fallback in
+    // local mode. Both it and FUN_101d2990 (thread-check 8) dispatch cmd
+    // 0x0D but through different code paths. The INT3 is at offset 84.
+    PatchSiteDescriptor tc9 = m_resolver->resolvePatchSite("FUN_101d45c0_thread_check_INT3");
     m_threadCheckRvas[8] = tc9.patchRva;
     m_threadCheckOriginalBytes[8] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[8]);
-    m_resolver->applyPatch("FUN_101d15c0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d45c0_thread_check_INT3");
     m_patchesApplied = true;
 
     // Thread-check 10: command 0x10 BST search non-server mode dispatcher
-    // (FUN_101d18c0), used by FUN_101d05e0 (non-server BST search) via
-    // FUN_101e3db0 or directly. This is the non-server-mode equivalent of
-    // FUN_101d15c0 (thread-check 9) but uses command byte 0x10 instead of
-    // 0x0D. Required for FUN_101a42d0 (name getter) non-server path.
-    // The INT3 is at offset 294 (0x126).
-    PatchSiteDescriptor tc10 = m_resolver->resolvePatchSite("FUN_101d18c0_thread_check_INT3");
+    // (FUN_101d48c0), called by FUN_101d37d0 (bst_search_wrapper) in
+    // non-server mode at 0x101d380a. The signature anchors mid-function on
+    // the INT3 site itself (the pattern matches at 0x1D4A45, the 74 01 JZ
+    // before the INT3); the patch offset is 2 from the match.
+    PatchSiteDescriptor tc10 = m_resolver->resolvePatchSite("FUN_101d48c0_thread_check_INT3");
     m_threadCheckRvas[9] = tc10.patchRva;
     m_threadCheckOriginalBytes[9] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[9]);
-    m_resolver->applyPatch("FUN_101d18c0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101d48c0_thread_check_INT3");
     m_patchesApplied = true;
 
-    // Thread-check 11: verbatim name getter (FUN_101c36d0) thread-check INT3.
-    // The INT3 fires when FUN_101cfce0 returns 0 (failed to get ProgId).
-    // Required for the direct FUN_101d05e0 + FUN_101c36d0 call path used by
-    // enumerateRecords()'s name-index lookup. The INT3 is at offset 0x6A
-    // (106) from function entry.
-    PatchSiteDescriptor tc11 = m_resolver->resolvePatchSite("FUN_101c36d0_thread_check_INT3");
+    // Thread-check 11: verbatim name getter (FUN_101c8380) thread-check INT3.
+    // The INT3 fires when FUN_101d2990 returns 0 (failed to get ProgId).
+    // Required for the direct FUN_101d37d0 + FUN_101c8380 call path used by
+    // enumerateRecords()'s name-index lookup. The INT3 is at match+4
+    // (the pattern anchors on the 85 C9 75 04 sequence at 0x1C83E9).
+    PatchSiteDescriptor tc11 = m_resolver->resolvePatchSite("FUN_101c8380_thread_check_INT3");
     m_threadCheckRvas[10] = tc11.patchRva;
     m_threadCheckOriginalBytes[10] = *reinterpret_cast<const unsigned char*>(
         m_resolver->baseAddress() + m_threadCheckRvas[10]);
-    m_resolver->applyPatch("FUN_101c36d0_thread_check_INT3");
+    m_resolver->applyPatch("FUN_101c8380_thread_check_INT3");
+    m_patchesApplied = true;
+
+    // Thread-check 12 (v10): command 0x0D dispatcher FUN_101d2a50, called
+    // directly by _GetMasterRecByType@16 at 0x101a63dc. The INT3 is at
+    // offset 112 (0x70).
+    PatchSiteDescriptor tc12 = m_resolver->resolvePatchSite("FUN_101d2a50_thread_check_INT3");
+    m_threadCheckRvas[11] = tc12.patchRva;
+    m_threadCheckOriginalBytes[11] = *reinterpret_cast<const unsigned char*>(
+        m_resolver->baseAddress() + m_threadCheckRvas[11]);
+    m_resolver->applyPatch("FUN_101d2a50_thread_check_INT3");
+    m_patchesApplied = true;
+
+    // Thread-check 13 (v10): command 0x0D server-mode dispatcher
+    // FUN_101d34a0 (~51 callers incl. GetDependencies at 0x153b95 and
+    // find_item_get_name's server branch at 0x1aa77b). The INT3 is at
+    // offset 118 (0x76).
+    PatchSiteDescriptor tc13 = m_resolver->resolvePatchSite("FUN_101d34a0_thread_check_INT3");
+    m_threadCheckRvas[12] = tc13.patchRva;
+    m_threadCheckOriginalBytes[12] = *reinterpret_cast<const unsigned char*>(
+        m_resolver->baseAddress() + m_threadCheckRvas[12]);
+    m_resolver->applyPatch("FUN_101d34a0_thread_check_INT3");
+    m_patchesApplied = true;
+
+    // Thread-check 14 (v10): command 0x0D general-record-query dispatcher
+    // FUN_101d3820 (11 callers incl. _CreateEntryEX@24 at 0x159cbb and
+    // _GetMasterRecByName@12 at 0x1a659b). The INT3 is at offset 51 (0x33).
+    PatchSiteDescriptor tc14 = m_resolver->resolvePatchSite("FUN_101d3820_thread_check_INT3");
+    m_threadCheckRvas[13] = tc14.patchRva;
+    m_threadCheckOriginalBytes[13] = *reinterpret_cast<const unsigned char*>(
+        m_resolver->baseAddress() + m_threadCheckRvas[13]);
+    m_resolver->applyPatch("FUN_101d3820_thread_check_INT3");
+    m_patchesApplied = true;
+
+    // Thread-check 15 (v10): command 0x19 dispatcher FUN_101d33b0, called
+    // by _CreateEntryEX@24 at 0x159bb9 (insert path). The INT3 is at
+    // offset 34 (0x22).
+    PatchSiteDescriptor tc15 = m_resolver->resolvePatchSite("FUN_101d33b0_thread_check_INT3");
+    m_threadCheckRvas[14] = tc15.patchRva;
+    m_threadCheckOriginalBytes[14] = *reinterpret_cast<const unsigned char*>(
+        m_resolver->baseAddress() + m_threadCheckRvas[14]);
+    m_resolver->applyPatch("FUN_101d33b0_thread_check_INT3");
+    m_patchesApplied = true;
+
+    // Thread-check 16 (v10): second command 0x10 dispatcher FUN_101d3c00
+    // (caller at 0x1aae0b in the FindExistPos-adjacent warehouse search
+    // path). The INT3 is at offset 184 (0xB8).
+    PatchSiteDescriptor tc16 = m_resolver->resolvePatchSite("FUN_101d3c00_thread_check_INT3");
+    m_threadCheckRvas[15] = tc16.patchRva;
+    m_threadCheckOriginalBytes[15] = *reinterpret_cast<const unsigned char*>(
+        m_resolver->baseAddress() + m_threadCheckRvas[15]);
+    m_resolver->applyPatch("FUN_101d3c00_thread_check_INT3");
     m_patchesApplied = true;
 }
 

@@ -178,7 +178,7 @@ DWORD WINAPI runTest(LPVOID param) {
         if (rc != ERROR_SUCCESS || regType != REG_SZ) {
             // If the Installing key is not found, try the Versions fallback.
             rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                L"SOFTWARE\\TradeStation Technologies\\TradeStation\\Versions\\9.05.00",
+                L"SOFTWARE\\TradeStation Technologies\\TradeStation\\Versions\\10.00.00",
                 0, KEY_READ | KEY_WOW64_32KEY, &hKey);
             if (rc == ERROR_SUCCESS) {
                 rc = RegQueryValueExW(hKey, L"RootDirectory", nullptr,

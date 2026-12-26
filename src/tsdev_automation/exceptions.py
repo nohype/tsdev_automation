@@ -170,38 +170,6 @@ class TsDevWatchdogAbortError(TsDevError):
         super().__init__(result=result, message=message)
 
 
-class ElevationRequiredError(TsDevError):
-    """Non-elevated Python caller requested direct mode (client exit 12).
-
-    Direct ``tsdev_cli`` subprocess mode requires an elevated administrator
-    process; a non-elevated direct CLI invocation returns a not-elevated
-    error.  The authoritative elevation contract (direct-CLI / serve broker /
-    use_serve / exit code) lives in AGENTS.md and docs/BUILD.md; see those
-    instead of restating the exit-code detail here.  For ``use_serve=False``,
-    the Python client raises this error *before* launching the subprocess
-    instead, so the caller gets a clear, actionable message.  Direct mode is
-    valid when the Python process is already elevated; non-elevated callers
-    must use the serve-broker path.
-
-    This is a client-side error (no ``TsDevResult``); it is NOT produced by
-    the C++ CLI and is therefore intentionally absent from
-    :data:`ERROR_CODE_MAP`.  ``error.code`` is exposed as the class attribute
-    :attr:`code` for symmetry with the CLI error-code strings.
-    """
-
-    code = "elevation_required"
-
-    def __init__(self, message: str | None = None) -> None:
-        self.exit_code = 12
-        if message is None:
-            message = (
-                "Process is not elevated. Either run Python as administrator, "
-                "or enable use_serve=True (the default) to use the serve-mode "
-                "broker which handles elevation via a single UAC prompt."
-            )
-        super().__init__(message=message)
-
-
 class TsDevCacheError(TsDevError):
     """Cache backup/restore I/O failure (exit 16).
 
@@ -322,7 +290,6 @@ __all__ = [
     "UpdateFailedError",
     "UpdateRefusedError",
     "CancelledError",
-    "ElevationRequiredError",
     "ERROR_CODE_MAP",
     "exception_for",
 ]

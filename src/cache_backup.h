@@ -15,14 +15,6 @@
 //                               files=<n>
 //                               bytes=<n>
 //                               complete=true
-//   Optionally `live_source=true` (before complete=true) when at least one
-//   file was captured from a live/locked source -- via a VSS snapshot
-//   (VssSnapshot, see vss_snapshot.h) after CopyFileExW and the
-//   FILE_FLAG_BACKUP_SEMANTICS fallback both failed with a lock-class error
-//   (ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION), or via the
-//   backup-semantics ACL bypass. It is an honest "possibly torn capture"
-//   disclosure; absent otherwise. Restore does NOT use VSS (it writes into
-//   a freshly created directory).
 // One backup exists at a time. A new backup is built in
 // cache-backup\staging-<pid>\ and swapped into place only after the copy and
 // backup.info write fully succeed; the previous backup (if any) is moved to
@@ -95,13 +87,6 @@ struct CacheOpResult {
     // backup restored to visibility on backup; a parked Cache.tsdev-restore-*
     // dir moved back to an absent destination on restore).
     bool recovered;
-    // True when at least one file required the FILE_FLAG_BACKUP_SEMANTICS
-    // per-file copy fallback (ACL-denied source, elevated caller).
-    bool usedBackupSemantics;
-    // True when at least one file was copied through a VSS volume snapshot
-    // because it was share/lock-denied (backup only; always false on
-    // restore).
-    bool usedVss;
 };
 
 // Progress callback: forwarded once per file at minimum and once per

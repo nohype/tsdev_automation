@@ -10,13 +10,13 @@
 //   - isTestMode() == true
 //   - baseAddress() == 0x10000000 (the simulated base passed to the ctor)
 //   - moduleHandle() == nullptr (test mode acquires no HMODULE)
-//   - textSectionBounds() == {0x1000, 0x1F7400} (.text RVA + raw size)
-//   - signatureSet() == SIGSET_V9_50_01_3344 (known baseline fixture)
+//   - textSectionBounds() == {0x1000, 0x1FF000} (.text RVA + raw size)
+//   - signatureSet() == SIGSET_V10_00_12_1507 (known baseline fixture)
 //
 // HISTORICAL RED phase (Cycle 1): the pre-implementation stubs left
 // m_textRva / m_textRawSize at 0, so textSectionBounds() returned {0,0} and
 // that assertion failed. The later GREEN implementation populated
-// m_textRva=0x1000 and m_textRawSize=0x1F7400; those phase results are retained
+// m_textRva=0x1000 and m_textRawSize=0x1FF000; those phase results are retained
 // as historical TDD context.
 //
 // Exit codes:
@@ -177,11 +177,11 @@ int main() {
           "moduleHandle()==nullptr (test mode)");
     {
         std::pair<uintptr_t, size_t> tb = resolver->textSectionBounds();
-        CHECK(tb.first == 0x1000ull && tb.second == 0x1F7400ull,
-              "textSectionBounds()=={0x1000, 0x1F7400}");
+        CHECK(tb.first == 0x1000ull && tb.second == 0x1FF000ull,
+              "textSectionBounds()=={0x1000, 0x1FF000}");
     }
-    CHECK(resolver->signatureSet() == tsdev::SignatureSetId::SIGSET_V9_50_01_3344,
-          "signatureSet()==SIGSET_V9_50_01_3344 (known DLL, detectVersion at construction)");
+    CHECK(resolver->signatureSet() == tsdev::SignatureSetId::SIGSET_V10_00_12_1507,
+          "signatureSet()==SIGSET_V10_00_12_1507 (known DLL, detectVersion at construction)");
 
     // ===================================================================
     // Cycle 2: 8 core internal-function resolver cases + failure path.
@@ -261,7 +261,7 @@ int main() {
     // Workstream M slice M.1 replaced the old signature-scanned
     // resolveCELCompilerCtor() (raw ctor at RVA 0x165A00) with ordinal-based
     // resolution. TSDev reaches the ctor EXCLUSIVELY through orlib20 ordinal
-    // export 66 (FUN_10165f70 = operator_new(0x58) + ctor). The raw
+    // export 66 (v10: FUN_10165840 = operator_new(0x58) + inlined ctor). The raw
     // ctor/dtor signatures have been REMOVED from the catalog, so the old
     // findSignatureByName("CELCompiler_ctor") assertions are gone. The new
     // assertions verify:
@@ -325,7 +325,7 @@ int main() {
     }
 
     // --- Target 4 (M.1): CELCompiler dtor+free via ordinal 67 (__stdcall) ---
-    // Analogous to Target 3 above: ordinal 67 (FUN_10165fd0 = dtor +
+    // Analogous to Target 3 above: ordinal 67 (FUN_10165900 = member-dtor +
     // operator delete(p, 0x58)) replaces the old signature-scanned
     // resolveCELCompilerDtor() (raw dtor at RVA 0x165AC0).
     {
@@ -462,12 +462,12 @@ int main() {
         }
     }
 
-    // --- Target 8: FUN_101a8360 delete orchestrator (__fastcall -> void*) ---
+    // --- Target 8: FUN_101ae660 delete orchestrator (__fastcall -> void*) ---
     {
         const tsdev::SignatureDef* sig =
-            findSignatureByName("FUN_101a8360_delete_orchestrator");
+            findSignatureByName("FUN_101ae660_delete_orchestrator");
         CHECK(sig != nullptr,
-              "catalog contains signature 'FUN_101a8360_delete_orchestrator'");
+              "catalog contains signature 'FUN_101ae660_delete_orchestrator'");
         bool threw = false;
         std::string errMsg;
         uintptr_t rva = 0;
@@ -642,7 +642,7 @@ int main() {
     // ===================================================================
     std::printf("\n=== Cycle 3: 7 export resolvers ===\n");
 
-    // --- Export 1: _OrlibInit@8 (kExports_v9_50_01_3344[0], __stdcall) ---
+    // --- Export 1: _OrlibInit@12 (kExports_v10_00_12_1507[0], __stdcall) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -663,12 +663,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveOrlibInit RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[0].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[0].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[0].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[0].rva, buf);
         }
     }
 
-    // --- Export 2: _OrlibExit@0 (kExports_v9_50_01_3344[1], __stdcall) ---
+    // --- Export 2: _OrlibExit@0 (kExports_v10_00_12_1507[1], __stdcall) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -689,12 +689,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveOrlibExit RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[1].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[1].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[1].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[1].rva, buf);
         }
     }
 
-    // --- Export 3: FindExistPos (undecorated, kExports_v9_50_01_3344[2], __stdcall) ---
+    // --- Export 3: FindExistPos (undecorated, kExports_v10_00_12_1507[2], __stdcall) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -715,12 +715,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveFindExistPos RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[2].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[2].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[2].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[2].rva, buf);
         }
     }
 
-    // --- Export 4: _CreateEntryEX@24 (kExports_v9_50_01_3344[3], __stdcall) ---
+    // --- Export 4: _CreateEntryEX@24 (kExports_v10_00_12_1507[3], __stdcall) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -741,12 +741,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveCreateEntryEX RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[3].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[3].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[3].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[3].rva, buf);
         }
     }
 
-    // --- Export 5: _SaveModule_New@20 (kExports_v9_50_01_3344[4], __stdcall) ---
+    // --- Export 5: _SaveModule_New@20 (kExports_v10_00_12_1507[4], __stdcall) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -767,12 +767,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveSaveModuleNew RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[4].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[4].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[4].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[4].rva, buf);
         }
     }
 
-    // --- Export 6: _VerifyModule_New@20 (kExports_v9_50_01_3344[5], __stdcall) ---
+    // --- Export 6: _VerifyModule_New@20 (kExports_v10_00_12_1507[5], __stdcall) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -793,34 +793,56 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveVerifyModuleNew RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[5].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[5].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[5].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[5].rva, buf);
         }
     }
 
-    // --- Export 7: _CloseWarehouseForCurrentThreadAndPath@4 (kExports_v9_50_01_3344[6], __stdcall) ---
+    // --- Export 7: _CloseWarehouseForCurrentThreadAndPath@4 is REMOVED in
+    // v10 (kExports_v10_00_12_1507[6] is GetWorkareaPath instead). The
+    // resolver must throw OrlibResolverError (export-not-found) -- the
+    // production init path catches that and runs closeWarehouse() as a
+    // no-op-true per docs/TS10_PLAN_B_compat.md Sec. 4. Also verify the
+    // replacement slot export GetWorkareaPath resolves to [6]. ---
+    {
+        bool threw = false;
+        std::string errMsg;
+        try {
+            (void)resolver->resolveCloseWarehouse();
+        } catch (const tsdev::OrlibResolverError& ex) {
+            threw = true;
+            errMsg = ex.what();
+        } catch (const std::exception& ex) {
+            errMsg = std::string("wrong exception type: ") + ex.what();
+        }
+        CHECK(threw,
+              "resolveCloseWarehouse throws OrlibResolverError (export removed in v10)");
+        if (threw) {
+            std::printf("resolveCloseWarehouse exception: %s\n", errMsg.c_str());
+        }
+    }
     {
         bool threw = false;
         std::string errMsg;
         uintptr_t rva = 0;
-        tsdev::CloseWarehouseFn fn = nullptr;
+        FARPROC fn = nullptr;
         try {
-            fn = resolver->resolveCloseWarehouse();
+            fn = resolver->resolveExport("GetWorkareaPath");
             rva = reinterpret_cast<uintptr_t>(fn) - kBase;
         } catch (const tsdev::OrlibResolverError& ex) {
             threw = true;
             errMsg = ex.what();
         }
         if (threw) {
-            std::string msg = std::string("resolveCloseWarehouse threw: ") + errMsg;
+            std::string msg = std::string("resolveExport(\"GetWorkareaPath\") threw: ") + errMsg;
             CHECK(false, msg.c_str());
         } else {
-            CHECK(fn != nullptr, "resolveCloseWarehouse returns non-null");
+            CHECK(fn != nullptr, "resolveExport(\"GetWorkareaPath\") returns non-null");
             char buf[128];
             std::snprintf(buf, sizeof(buf),
-                          "resolveCloseWarehouse RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[6].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[6].rva, buf);
+                          "resolveExport(\"GetWorkareaPath\") RVA==0x%llX (expected 0x%X)",
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[6].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[6].rva, buf);
         }
     }
 
@@ -829,39 +851,39 @@ int main() {
     //
     // resolveExport(const char* decoratedName) returns a FARPROC for any
     // export name present in the PE export table. Tested with:
-    //   - "_OrlibInit@8"        -> kExports_v9_50_01_3344[0] (decorated stdcall export)
-    //   - "FindExistPos"        -> kExports_v9_50_01_3344[2] (undecorated export)
+    //   - "_OrlibInit@12"        -> kExports_v10_00_12_1507[0] (decorated stdcall export)
+    //   - "FindExistPos"        -> kExports_v10_00_12_1507[2] (undecorated export)
     //   - "_NonexistentExport@99" -> MUST throw OrlibResolverError
     // ===================================================================
     std::printf("\n--- Cycle 3: generic resolveExport() ---\n");
 
-    // --- resolveExport("_OrlibInit@8") -> kExports_v9_50_01_3344[0] ---
+    // --- resolveExport("_OrlibInit@12") -> kExports_v10_00_12_1507[0] ---
     {
         bool threw = false;
         std::string errMsg;
         uintptr_t rva = 0;
         FARPROC fn = nullptr;
         try {
-            fn = resolver->resolveExport("_OrlibInit@8");
+            fn = resolver->resolveExport("_OrlibInit@12");
             rva = reinterpret_cast<uintptr_t>(fn) - kBase;
         } catch (const tsdev::OrlibResolverError& ex) {
             threw = true;
             errMsg = ex.what();
         }
         if (threw) {
-            std::string msg = std::string("resolveExport(\"_OrlibInit@8\") threw: ") + errMsg;
+            std::string msg = std::string("resolveExport(\"_OrlibInit@12\") threw: ") + errMsg;
             CHECK(false, msg.c_str());
         } else {
-            CHECK(fn != nullptr, "resolveExport(\"_OrlibInit@8\") returns non-null");
+            CHECK(fn != nullptr, "resolveExport(\"_OrlibInit@12\") returns non-null");
             char buf[128];
             std::snprintf(buf, sizeof(buf),
-                          "resolveExport(\"_OrlibInit@8\") RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[0].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[0].rva, buf);
+                          "resolveExport(\"_OrlibInit@12\") RVA==0x%llX (expected 0x%X)",
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[0].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[0].rva, buf);
         }
     }
 
-    // --- resolveExport("FindExistPos") -> kExports_v9_50_01_3344[2] (undecorated) ---
+    // --- resolveExport("FindExistPos") -> kExports_v10_00_12_1507[2] (undecorated) ---
     {
         bool threw = false;
         std::string errMsg;
@@ -882,8 +904,8 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveExport(\"FindExistPos\") RVA==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kExports_v9_50_01_3344[2].rva);
-            CHECK(rva == (uintptr_t)tsdev::kExports_v9_50_01_3344[2].rva, buf);
+                          (unsigned long long)rva, tsdev::kExports_v10_00_12_1507[2].rva);
+            CHECK(rva == (uintptr_t)tsdev::kExports_v10_00_12_1507[2].rva, buf);
         }
     }
 
@@ -955,17 +977,17 @@ int main() {
               "Case1: known==true");
         CHECK(vd.tier == tsdev::VersionTier::Tier3Match,
               "Case1: tier==Tier3Match");
-        CHECK(vd.fileVersion == "9.50.01.3344",
-              "Case1: fileVersion=='9.50.01.3344'");
-        CHECK(vd.peTimestamp == 0x5C01735Eu,
-              "Case1: peTimestamp==0x5C01735E");
-        CHECK(vd.fileSize == 4924400u ||
+        CHECK(vd.fileVersion == "10.00.12.1507",
+              "Case1: fileVersion=='10.00.12.1507'");
+        CHECK(vd.peTimestamp == 0x6AFB75E3u,
+              "Case1: peTimestamp==0x6AFB75E3");
+        CHECK(vd.fileSize == 5036072u ||
               vd.fileSize == (uint32_t)buffer.size(),
-              "Case1: fileSize==4924400 (or buffer size)");
-        CHECK(vd.sha256 == "318DB24A4F41BDB9FF69E2E647026B788706904CF887CBB0A953E003DB22EC18",
+              "Case1: fileSize==5036072 (or buffer size)");
+        CHECK(vd.sha256 == "E08849B6727947AAB5FC659DF557C57D338D9D97B90336F353307BDFA2E826D8",
               "Case1: sha256==baseline hash (uppercase)");
-        CHECK(vd.signatureSet == tsdev::SignatureSetId::SIGSET_V9_50_01_3344,
-              "Case1: signatureSet==SIGSET_V9_50_01_3344");
+        CHECK(vd.signatureSet == tsdev::SignatureSetId::SIGSET_V10_00_12_1507,
+              "Case1: signatureSet==SIGSET_V10_00_12_1507");
         CHECK(vd.manifestEntry != nullptr,
               "Case1: manifestEntry!=nullptr");
         CHECK(vd.warningMessage.empty(),
@@ -1019,8 +1041,8 @@ int main() {
             uint32_t origTs = *reinterpret_cast<const uint32_t*>(
                 tier2.data() + tsOffset);
             std::printf("Original PE timestamp: 0x%08X\n", origTs);
-            CHECK(origTs == 0x5C01735Eu,
-                  "Case2: original timestamp==0x5C01735E");
+            CHECK(origTs == 0x6AFB75E3u,
+                  "Case2: original timestamp==0x6AFB75E3");
 
             // Change the timestamp to a different value.
             *reinterpret_cast<uint32_t*>(tier2.data() + tsOffset) =
@@ -1124,9 +1146,9 @@ int main() {
     // -------------------------------------------------------------------
     // Case 4 -- Unknown FileVersion (BEST-EFFORT, soft skip if infeasible).
     //
-    // Replace the UTF-16LE "9.50.01.3344" string in the PE version
-    // resource with "9.99.99.9999" (same byte length: 12 wide chars =
-    // 24 bytes). detectVersion() must return known=false, tier=Unknown,
+    // Replace the UTF-16LE "10.00.12.1507" string in the PE version
+    // resource with "9.99.999.9999" (same byte length: 13 wide chars =
+    // 26 bytes). detectVersion() must return known=false, tier=Unknown,
     // signatureSet=SIGSET_NONE.
     //
     // FEASIBILITY NOTE: This case mutates the UTF-16LE string in the version
@@ -1138,19 +1160,21 @@ int main() {
     {
         std::vector<uint8_t> unknown = buffer;
 
-        // UTF-16LE encoding of "9.50.01.3344" (12 wide chars = 24 bytes):
+        // UTF-16LE encoding of "10.00.12.1507" (13 wide chars = 26 bytes):
         // each ASCII char followed by 0x00.
         static const uint8_t origUtf16[] = {
-            0x39, 0x00, 0x2E, 0x00, 0x35, 0x00, 0x30, 0x00,
-            0x2E, 0x00, 0x30, 0x00, 0x31, 0x00, 0x2E, 0x00,
-            0x33, 0x00, 0x33, 0x00, 0x34, 0x00, 0x34, 0x00
+            0x31, 0x00, 0x30, 0x00, 0x2E, 0x00, 0x30, 0x00,
+            0x30, 0x00, 0x2E, 0x00, 0x31, 0x00, 0x32, 0x00,
+            0x2E, 0x00, 0x31, 0x00, 0x35, 0x00, 0x30, 0x00,
+            0x37, 0x00
         };
-        // UTF-16LE encoding of "9.99.99.9999" (12 wide chars = 24 bytes,
+        // UTF-16LE encoding of "9.99.999.9999" (13 wide chars = 26 bytes,
         // same length so the resource layout is preserved).
         static const uint8_t replUtf16[] = {
             0x39, 0x00, 0x2E, 0x00, 0x39, 0x00, 0x39, 0x00,
-            0x2E, 0x00, 0x39, 0x00, 0x39, 0x00, 0x2E, 0x00,
-            0x39, 0x00, 0x39, 0x00, 0x39, 0x00, 0x39, 0x00
+            0x2E, 0x00, 0x39, 0x00, 0x39, 0x00, 0x39, 0x00,
+            0x2E, 0x00, 0x39, 0x00, 0x39, 0x00, 0x39, 0x00,
+            0x39, 0x00
         };
         const size_t patLen = sizeof(origUtf16);
         static_assert(sizeof(origUtf16) == sizeof(replUtf16),
@@ -1173,17 +1197,17 @@ int main() {
             // as VS_FIXEDFILEINFO (binary DWORDs) rather than in the
             // string table, or with different padding/alignment. Do NOT
             // fail the test -- this case is best-effort.
-            std::printf("SKIP: Case 4 -- UTF-16LE '9.50.01.3344' pattern "
+            std::printf("SKIP: Case 4 -- UTF-16LE '10.00.12.1507' pattern "
                         "not found in buffer. The version string may be "
                         "stored as VS_FIXEDFILEINFO (binary DWORDs) rather "
                         "than in the string table. This case is best-effort "
                         "and does not count as a failure.\n");
         } else {
-            std::printf("Found UTF-16LE '9.50.01.3344' at offset 0x%zX\n",
+            std::printf("Found UTF-16LE '10.00.12.1507' at offset 0x%zX\n",
                         foundOffset);
-            // Replace with "9.99.99.9999" (same byte length).
+            // Replace with "9.99.999.9999" (same byte length).
             std::memcpy(unknown.data() + foundOffset, replUtf16, patLen);
-            std::printf("Replaced with UTF-16LE '9.99.99.9999'\n");
+            std::printf("Replaced with UTF-16LE '9.99.999.9999'\n");
 
             // Construct a resolver from the modified buffer.
             tsdev::OrlibResolver* unkResolver = nullptr;
@@ -1248,7 +1272,7 @@ int main() {
     // (kSignatures[] entries for the thread-check patch sites),
     // cross-checked against docs/SIGNATURE_CATALOG.md Sec. 3 (patch-site
     // metadata) and Sec. 6 (data-section RVA targets:
-    // kDataGlobals_v9_50_01_3344[0..2]).
+    // kDataGlobals_v10_00_12_1507[0..2]).
     //
     // patchRva = sigMatchRva + patchOffset for each patch site.
     // ===================================================================
@@ -1321,21 +1345,21 @@ int main() {
         const char* containingFunction;
     };
     static PatchSiteExpect kPatchSites[] = {
-        { "FUN_101d0950_thread_check_INT3", "FUN_101d0950_thread_check_INT3",
+        { "FUN_101d3a50_thread_check_INT3", "FUN_101d3a50_thread_check_INT3",
           0, 0, 0,
           "CC",
           "90",
-          "FUN_101d0950" },
-        { "FUN_101cf5b0_thread_check_INT3", "FUN_101cf5b0_thread_check_INT3",
+          "FUN_101d3a50" },
+        { "FUN_101d2630_thread_check_INT3", "FUN_101d2630_thread_check_INT3",
           0, 0, 0,
           "CC",
           "90",
-          "FUN_101cf5b0" },
-        { "FUN_101d1fa0_thread_check_INT3", "FUN_101d1fa0_thread_check_INT3",
+          "FUN_101d2630" },
+        { "FUN_101d4ed0_thread_check_INT3", "FUN_101d4ed0_thread_check_INT3",
           0, 0, 0,
           "CC",
           "90",
-          "FUN_101d1fa0" },
+          "FUN_101d4ed0" },
     };
     const int kPatchSiteCount =
         static_cast<int>(sizeof(kPatchSites) / sizeof(kPatchSites[0]));
@@ -1500,12 +1524,12 @@ int main() {
     // -------------------------------------------------------------------
     std::printf("\n--- Cycle 5 Part C: 3 convenience methods ---\n");
 
-    // --- resolveThreadCheck1() -> patchRva FUN_101d0950_thread_check_INT3 ---
+    // --- resolveThreadCheck1() -> patchRva FUN_101d3a50_thread_check_INT3 ---
     {
         const tsdev::SignatureDef* sig =
-            findSignatureByName("FUN_101d0950_thread_check_INT3");
+            findSignatureByName("FUN_101d3a50_thread_check_INT3");
         CHECK(sig != nullptr,
-              "catalog contains signature 'FUN_101d0950_thread_check_INT3'");
+              "catalog contains signature 'FUN_101d3a50_thread_check_INT3'");
         bool threw = false;
         std::string errMsg;
         tsdev::PatchSiteDescriptor desc;
@@ -1531,12 +1555,12 @@ int main() {
         }
     }
 
-    // --- resolveThreadCheck2() -> patchRva FUN_101cf5b0_thread_check_INT3 ---
+    // --- resolveThreadCheck2() -> patchRva FUN_101d2630_thread_check_INT3 ---
     {
         const tsdev::SignatureDef* sig =
-            findSignatureByName("FUN_101cf5b0_thread_check_INT3");
+            findSignatureByName("FUN_101d2630_thread_check_INT3");
         CHECK(sig != nullptr,
-              "catalog contains signature 'FUN_101cf5b0_thread_check_INT3'");
+              "catalog contains signature 'FUN_101d2630_thread_check_INT3'");
         bool threw = false;
         std::string errMsg;
         tsdev::PatchSiteDescriptor desc;
@@ -1562,12 +1586,12 @@ int main() {
         }
     }
 
-    // --- resolveThreadCheck3() -> patchRva FUN_101d1fa0_thread_check_INT3 ---
+    // --- resolveThreadCheck3() -> patchRva FUN_101d4ed0_thread_check_INT3 ---
     {
         const tsdev::SignatureDef* sig =
-            findSignatureByName("FUN_101d1fa0_thread_check_INT3");
+            findSignatureByName("FUN_101d4ed0_thread_check_INT3");
         CHECK(sig != nullptr,
-              "catalog contains signature 'FUN_101d1fa0_thread_check_INT3'");
+              "catalog contains signature 'FUN_101d4ed0_thread_check_INT3'");
         bool threw = false;
         std::string errMsg;
         tsdev::PatchSiteDescriptor desc;
@@ -1596,18 +1620,18 @@ int main() {
     // -------------------------------------------------------------------
     // Part D -- 3 data-global RVA tests.
     //
-    // resolveErrorArrayPtrRva() -> kDataGlobals_v9_50_01_3344[0] (DAT_1023cea0, error-record
+    // resolveErrorArrayPtrRva() -> kDataGlobals_v10_00_12_1507[0] (DAT_10246754, error-record
     //   array pointer).
-    // resolveErrorCountRva()   -> kDataGlobals_v9_50_01_3344[1] (DAT_1023cea4, error-record
+    // resolveErrorCountRva()   -> kDataGlobals_v10_00_12_1507[1] (DAT_10246758, error-record
     //   count).
-    // resolveErrorHinstRva()   -> kDataGlobals_v9_50_01_3344[2] (DAT_1023aab8, string-table
+    // resolveErrorHinstRva()   -> kDataGlobals_v10_00_12_1507[2] (DAT_10244214, string-table
     //   HINSTANCE).
     //
     // Resolution failures are reported by the checks below.
     // -------------------------------------------------------------------
     std::printf("\n--- Cycle 5 Part D: 3 data-global RVA resolvers ---\n");
 
-    // --- resolveErrorArrayPtrRva() -> kDataGlobals_v9_50_01_3344[0] ---
+    // --- resolveErrorArrayPtrRva() -> kDataGlobals_v10_00_12_1507[0] ---
     {
         bool threw = false;
         std::string errMsg;
@@ -1628,12 +1652,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveErrorArrayPtrRva==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kDataGlobals_v9_50_01_3344[0].rva);
-            CHECK(rva == (uintptr_t)tsdev::kDataGlobals_v9_50_01_3344[0].rva, buf);
+                          (unsigned long long)rva, tsdev::kDataGlobals_v10_00_12_1507[0].rva);
+            CHECK(rva == (uintptr_t)tsdev::kDataGlobals_v10_00_12_1507[0].rva, buf);
         }
     }
 
-    // --- resolveErrorCountRva() -> kDataGlobals_v9_50_01_3344[1] ---
+    // --- resolveErrorCountRva() -> kDataGlobals_v10_00_12_1507[1] ---
     {
         bool threw = false;
         std::string errMsg;
@@ -1654,12 +1678,12 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveErrorCountRva==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kDataGlobals_v9_50_01_3344[1].rva);
-            CHECK(rva == (uintptr_t)tsdev::kDataGlobals_v9_50_01_3344[1].rva, buf);
+                          (unsigned long long)rva, tsdev::kDataGlobals_v10_00_12_1507[1].rva);
+            CHECK(rva == (uintptr_t)tsdev::kDataGlobals_v10_00_12_1507[1].rva, buf);
         }
     }
 
-    // --- resolveErrorHinstRva() -> kDataGlobals_v9_50_01_3344[2] ---
+    // --- resolveErrorHinstRva() -> kDataGlobals_v10_00_12_1507[2] ---
     {
         bool threw = false;
         std::string errMsg;
@@ -1680,8 +1704,8 @@ int main() {
             char buf[128];
             std::snprintf(buf, sizeof(buf),
                           "resolveErrorHinstRva==0x%llX (expected 0x%X)",
-                          (unsigned long long)rva, tsdev::kDataGlobals_v9_50_01_3344[2].rva);
-            CHECK(rva == (uintptr_t)tsdev::kDataGlobals_v9_50_01_3344[2].rva, buf);
+                          (unsigned long long)rva, tsdev::kDataGlobals_v10_00_12_1507[2].rva);
+            CHECK(rva == (uintptr_t)tsdev::kDataGlobals_v10_00_12_1507[2].rva, buf);
         }
     }
 
@@ -1702,7 +1726,7 @@ int main() {
     //   const OrlibSignatureDef& getSignatureByIndex(size_t index) const;
     //
     // The historical RED phase had no implementations for these methods. The
-    // current implementation returns kSignatureCount (22 for the current
+    // current implementation returns kSignatureCount (27 for the current
     // baseline), and getSignatureByIndex(i) returns a const reference to the
     // OrlibSignatureDef at that index, throwing std::out_of_range for index >=
     // count.

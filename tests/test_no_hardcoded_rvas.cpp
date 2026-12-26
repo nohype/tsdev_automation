@@ -5,7 +5,7 @@
 // forbidden RVA hex constants appear in the file.
 //
 // The forbidden set is DERIVED FROM signatures.gen.h (the generated header),
-// which is itself produced from signatures/v9.50.01.3344.json by sigcodegen.py.
+// which is itself produced from signatures/v10.00.12.1507.json by sigcodegen.py.
 // This is "Option A" from docs/archive/ARCHITECTURE_REDESIGN.md Sec. 7.4: the single source
 // of truth becomes JSON -> generated header -> test. There is no longer a
 // hand-maintained forbidden-constants array in this file.
@@ -67,8 +67,8 @@ std::vector<ForbiddenEntry> buildForbidden() {
         out.emplace_back(std::string(hex), std::string(sig.name));
     }
 
-    for (int i = 0; i < tsdev::kDataGlobalCount_v9_50_01_3344; ++i) {
-        const tsdev::DataGlobalDef& dg = tsdev::kDataGlobals_v9_50_01_3344[i];
+    for (int i = 0; i < tsdev::kDataGlobalCount_v10_00_12_1507; ++i) {
+        const tsdev::DataGlobalDef& dg = tsdev::kDataGlobals_v10_00_12_1507[i];
         char hex[16];
         std::snprintf(hex, sizeof(hex), "0x%x", static_cast<unsigned int>(dg.rva));
         out.emplace_back(std::string(hex), std::string(dg.name));

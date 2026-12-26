@@ -286,7 +286,7 @@ static bool ParseSignaturesFromJson(const std::string& jsonPath,
         ps.def.name = ps.name.c_str();
 
         // expectedRva: hex string (e.g. "0xRRRRRR"), sourced from
-        // signatures/v9.50.01.3344.json (diagnostic only).
+        // signatures/v10.00.12.1507.json (diagnostic only).
         if (entry.contains("expectedRva") && entry["expectedRva"].is_string()) {
             std::string rvaStr = entry["expectedRva"].get<std::string>();
             unsigned int rvaVal = 0;

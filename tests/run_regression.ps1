@@ -46,10 +46,9 @@
          skipped under -NoTs or -SkipDirectoryBatch.
      11. serve E2E tests        (tests/run_serve_e2e.ps1)
          Sixteen default tests plus one opt-in stress test gated by
-         TS_SERVE_STRESS=1. Requires live TS AND an elevated parent shell;
-         skipped under -NoTs or -SkipServeE2e.
-         Launches an unelevated Python client via Task Scheduler that
-         connects to an elevated broker through a named pipe.
+         TS_SERVE_STRESS=1. Requires live TS; skipped under -NoTs or
+         -SkipServeE2e. Runs fully non-elevated (Plan A): the client
+         launches a same-user serve broker over a named pipe.
      12. ShowMe E2E tests      (tests/test_showme_e2e.ps1)
          9 ShowMe-component E2E test cases (SM1-SM9). Requires live TS;
          skipped under -NoTs or -SkipShowMeE2e. Inserts and deletes real
@@ -241,7 +240,7 @@
     Prerequisites:
       - The project must be built: cmake --build build --config Release
         (or: cmake --build build --config Release --target test_regression)
-      - TradeStation 9.5 must be installed for the E2E, exists, and
+      - TradeStation 10.0 must be installed for the E2E, exists, and
         batch-stdin, upsert, get-source, exists-ci, batch-upsert,
         directory-batch, serve, ShowMe, verbose-flag, pbar, and
         unknown-link E2E suites (unless -NoTs,
@@ -256,11 +255,8 @@
         TradeStation installation (interactive runs). When it cannot be
         acquired, the DLL-dependent cases are marked SKIPPED; other suites
         still run.
-      - Runs that execute suites invoking tsdev_cli.exe directly must start
-        this runner from an elevated administrator process. The elevation
-        contract (including the non-elevated direct-CLI exit code 11
-        behavior and the non-TS/sigtool path having no direct-CLI elevation
-        prerequisite) is authoritative in AGENTS.md and docs/BUILD.md.
+      - TS10: all suites run unelevated -- tsdev_cli.exe is an asInvoker
+        binary; TSDev/TradeStation run at Medium IL.
       - No general TradeStation Desktop/TSDev running-state prerequisite
         applies to these CLI/library suites. A suite that explicitly exercises
         Desktop state must document that state in its own procedure.
@@ -686,7 +682,7 @@ if (-not $skipDirectoryBatchActual) { $suiteCount++ }
 if ($skipDirectoryBatchActual) { $suiteCount++ }
 
 # serve E2E is skipped if -SkipServeE2e is set OR -NoTs is set
-# (serve E2E requires live TS + an elevated parent shell).
+# (serve E2E requires live TS).
 $skipServeE2eActual = $SkipServeE2e -or $NoTs
 if (-not $skipServeE2eActual) { $suiteCount++ }
 if ($skipServeE2eActual) { $suiteCount++ }
@@ -721,7 +717,7 @@ if ($skipUnknownLinkStressActual) { $suiteCount++ }
 
 # verbose-flag E2E is skipped if -SkipVerboseFlag is set OR -NoTs is set
 # (the verbose-flag suite invokes tsdev_cli.exe directly, which requires
-# live TS + an elevated parent shell).
+# live TS).
 $skipVerboseFlagActual = $SkipVerboseFlag -or $NoTs
 if (-not $skipVerboseFlagActual) { $suiteCount++ }
 
@@ -731,7 +727,7 @@ if ($skipVerboseFlagActual) { $suiteCount++ }
 
 # pbar E2E is skipped if -SkipPbar is set OR -NoTs is set
 # (the pbar suite invokes tsdev_cli.exe directly, which requires
-# live TS + an elevated parent shell).
+# live TS).
 $skipPbarActual = $SkipPbar -or $NoTs
 if (-not $skipPbarActual) { $suiteCount++ }
 
@@ -926,22 +922,10 @@ else {
 # ---------------------------------------------------------------------------
 # Suite 11: serve E2E tests
 # ---------------------------------------------------------------------------
-# serve E2E requires an elevated parent shell for its Task Scheduler harness.
-# If not elevated, skip with a clear message rather than launching the suite.
-$script:Elevated = $false
-try {
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
-    $script:Elevated = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
-} catch {
-    $script:Elevated = $false
-}
-
-if ($skipServeE2eActual -or -not $script:Elevated) {
+# TS10: serve E2E runs unelevated (no elevation gate).
+if ($skipServeE2eActual) {
     $idx++
-    if (-not $script:Elevated -and -not $skipServeE2eActual) {
-        $reason = "serve E2E requires an elevated parent shell"
-    } elseif ($NoTs) {
+    if ($NoTs) {
         $reason = "serve E2E tests require live TS"
     } else {
         $reason = "skipped by -SkipServeE2e"

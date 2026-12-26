@@ -74,8 +74,8 @@ class TSDevUI:
     Prerequisites:
         - TSDev.exe must be running (start it manually or via
           ``TSDevUI.start_tsdev()``).
-        - The script must run elevated (administrator) for COM/warehouse
-          access to work correctly alongside TSDev.exe.
+        - No elevation required (TS10: COM/warehouse access is same-user;
+          docs/TS10_PLAN_A_elevation_removal.md).
     """
 
     MAIN_WINDOW_TITLE_RE = r"TradeStation Development Environment( \- .*)?"
@@ -118,7 +118,7 @@ class TSDevUI:
 
     @staticmethod
     def start_tsdev(
-        ts_path: str = r"C:\Program Files (x86)\TradeStation 9.5\Program\TSDev.exe",
+        ts_path: str = r"C:\Program Files (x86)\TradeStation 10.0\Program\TSDev.exe",
     ) -> None:
         """Launch TSDev.exe (non-blocking)."""
         import subprocess

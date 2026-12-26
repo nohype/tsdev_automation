@@ -1,0 +1,669 @@
+{
+  "schemaVersion": 1,
+  "dll": {
+    "fileName": "orlib20.dll",
+    "fileVersion": "10.00.12.1507",
+    "sha256": "E08849B6727947AAB5FC659DF557C57D338D9D97B90336F353307BDFA2E826D8",
+    "peTimestamp": "0x6AFB75E3",
+    "fileSize": 5036072,
+    "textRva": "0x1000",
+    "textVsize": "0x1FEF46",
+    "textRawSize": "0x1FF000",
+    "imageBase": "0x10000000"
+  },
+  "signatures": [
+    {
+      "name": "StartCompilingProcess",
+      "targetType": "call_target",
+      "callingConvention": "cdecl",
+      "expectedRva": "0x165690",
+      "hexPattern": "55 8B EC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 51 8B 0D ?? ?? ?? ?? 33 C0 A3 ?? ?? ?? ?? 85 C9 74 15 51 FF 15 ?? ?? ?? ?? A3 ?? ?? ?? ?? 85 C0 75 19 A1 ?? ?? ?? ?? 69",
+      "length": 64,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "Same codegen as v9.5 -- pattern carried over verbatim; verified match at 0x165690. Data-global instructions at +0x19 (8B 0D -> errorArrayPtr) and +0x21 (A3 -> errorCount) unchanged offsets."
+      }
+    },
+    {
+      "name": "EndCompilingProcess",
+      "targetType": "call_target",
+      "callingConvention": "fastcall",
+      "expectedRva": "0x165780",
+      "hexPattern": "55 8B EC 57 8B 3D ?? ?? ?? ?? 85 FF 74 53 56 8B 37 8B CF FF 76 04 57 E8 ?? ?? ?? ?? 89 76 04 89 36 89 76 08 8B 35 ?? ?? ?? ?? C7 47 04 00 00 00 00",
+      "length": 49,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10 has no SEH prologue here and swaps to EDI: EDI=[0x10246880] (error-array-end global), ESI=[EDI], virtual call [[ESI]+4]. Same teardown semantics as v9.5."
+      }
+    },
+    {
+      "name": "InitGlobalLookup",
+      "targetType": "call_target",
+      "callingConvention": "cdecl",
+      "expectedRva": "0x1AF590",
+      "hexPattern": "55 8B EC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 51 A1 ?? ?? ?? ?? 85 C0 75 3A 6A 2C FF 15 ?? ?? ?? ?? 83 C4 04 89 45 F0 C7 45 FC 00 00 00 00 85 C0 74 1A 8B C8 E8 ?? ?? ?? ??",
+      "length": 66,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "Same codegen as v9.5; verified match at 0x1AF590."
+      }
+    },
+    {
+      "name": "DeleteFromTree",
+      "targetType": "call_target",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1E8F00",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 83 EC 20 83 7D 10 00 53 56 8B 75 0C 57 8B F9 74 0C 56 FF 75 08 E8 ?? ?? ?? ?? 83 C4 08 8D 47 08 50 FF 15 ?? ?? ?? ??",
+      "length": 63,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10 DeleteFromTree = FUN_101e8f00 (RET 0xC verified at 0x101e9065). Called from the opcode-7 branch of dispatcher FUN_101ef080 (equivalent of v9.5 caller FUN_101ea5f0): ecx=InitGlobalLookup(), pushes [eax+8]/[eax+18]/[eax+28]. SEH-prologue order changed (64 A1 first); frame 0x20; register swap EBX->EDI for 'this'."
+      }
+    },
+    {
+      "name": "GetWarehouse",
+      "targetType": "call_target",
+      "callingConvention": "cdecl",
+      "expectedRva": "0x1AF830",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 81 EC 94 01 00 00 A1 ?? ?? ?? ?? 53 56 57 A8 01 75 66 83 C8 01",
+      "length": 45,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "Same codegen as v9.5; verified match at 0x1AF830."
+      }
+    },
+    {
+      "name": "FUN_101ae660_delete_orchestrator",
+      "targetType": "call_target",
+      "callingConvention": "fastcall",
+      "expectedRva": "0x1AE660",
+      "hexPattern": "55 8B EC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 81 EC DC 02 00 00 53 56 8B F2 8B D9 57 8D 4D CC 89 75 EC E8 ?? ?? ?? ?? 6A 00 E8 ?? ?? ?? ?? 83 C4 04 8B F8 8D 45 90 89",
+      "length": 64,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "Same codegen as v9.5; verified match at 0x1AE660. Calls celprogwriter ctor FUN_1000ff80 at 0x101ae6af."
+      }
+    },
+    {
+      "name": "FUN_101d3a50_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D3A50",
+      "hexPattern": "55 8B EC 56 8B F1 83 BE AE 00 00 00 00 0F 84 ?? ?? ?? ?? FF 75 08 B8 00 20 00 00 66 89 46 1E E8 ?? ?? ?? ??",
+      "length": 36,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 67,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x0F (load program) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d0950 equivalent; same codegen, INT3 at match+67 = 0x1D3A93 (cmd-0x0F write at 0x1D3A99)."
+      },
+      "containingFunction": "FUN_101d3a50"
+    },
+    {
+      "name": "FUN_101d2630_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D2630",
+      "hexPattern": "55 8B EC 56 8B F1 6A FF FF 76 72 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 8B 45 08 74 06 83 F8 1E 74 01 CC",
+      "length": 37,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 36,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in general dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101cf5b0 equivalent (general dispatcher; verbatim name getter calls it with cmd 0x34 at 0x101c83fc). INT3 at match+36 = 0x1D2654."
+      },
+      "containingFunction": "FUN_101d2630"
+    },
+    {
+      "name": "FUN_101d4ed0_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D4ED0",
+      "hexPattern": "55 8B EC 8B 45 08 56 8B F1 6A FF FF 76 72 89 46 12 8B 45 0C 89 46 16 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 17 00 00 00 FF 15 ?? ?? ?? ??",
+      "length": 57,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 40,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x17 (save/commit) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d1fa0 equivalent; same codegen, INT3 at match+40 = 0x1D4EF8."
+      },
+      "containingFunction": "FUN_101d4ed0"
+    },
+    {
+      "name": "FUN_101d3f00_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D3F00",
+      "hexPattern": "55 8B EC 8B 45 08 53 8B 5D 10 56 8B F1 57 8B 3D ?? ?? ?? ?? C7 03 00 00 00 00 6A FF FF 76 72 89 46 12 8B 45 0C 89 46 16 FF D7 FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 11 00 00 00",
+      "length": 64,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 53,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x11 (source-text load) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d0e80 equivalent (cmd 0x11). v10 regalloc differs: EBX=[ebp+0x10] out-param, EDI=IAT entry loaded once (8B 3D), C7 03 stores 0. INT3 at match+53 = 0x1D3F35."
+      },
+      "containingFunction": "FUN_101d3f00"
+    },
+    {
+      "name": "FUN_101d3d30_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D3D30",
+      "hexPattern": "55 8B EC 8B 45 08 83 EC 08 56 57 8B 3D ?? ?? ?? ?? 8B F1 6A FF FF 76 72 89 46 12 FF D7 FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 08 00 00 00",
+      "length": 51,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 40,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x08 (type select) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d0c30 equivalent; same codegen, INT3 at match+40 = 0x1D3D58."
+      },
+      "containingFunction": "FUN_101d3d30"
+    },
+    {
+      "name": "FUN_101d46c0_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D46C0",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 56 8B F1 57 83 BE AE 00 00 00 00 0F 84 ?? ?? ?? ?? 8B 7D 10 8B 45 08 6A FF C7 07 00 00 00 00 FF 76 72 89 46 12 8B 45 0C 89 46 08 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 09 00 00 00 FF 15 ?? ?? ?? ?? 6A FF FF 76 6A FF 15 ?? ?? ?? ?? FF 76 72 FF 15 ?? ?? ?? ?? 83 7E 5E 00 74 ?? 68 41 02 00 00",
+      "length": 132,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 84,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x09 (item retrieval) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d16c0 equivalent; same codegen, INT3 at match+84 = 0x1D4714."
+      },
+      "containingFunction": "FUN_101d46c0"
+    },
+    {
+      "name": "FUN_101d3e90_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D3E90",
+      "hexPattern": "55 8B EC 8B 45 08 53 56 57 8B 00 33 FF 33 DB 8B F1 83 F8 FF 74 4D 6A FF FF 76 72 89 46 12 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 07 00 00 00",
+      "length": 58,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 47,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x07 (count by types) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d0d90 equivalent (cmd 0x07). v10 loads EAX=[arg0] before regalloc (8B 00 33 FF 33 DB 8B F1 83 F8 FF vs v9.5 33 FF 33 DB 83 38 FF 8B F1). INT3 at match+47 = 0x1D3EBF. Called by _LoadMasterRecsEX@16 at 0x101ab6c0."
+      },
+      "containingFunction": "FUN_101d3e90"
+    },
+    {
+      "name": "FUN_101d7fa0_build_type_array",
+      "targetType": "call_target",
+      "callingConvention": "stdcall",
+      "expectedRva": "0x1D7FA0",
+      "hexPattern": "55 8B EC 8B 45 08 83 F8 04 0F 87 B8 00 00 00 FF 24 85 ?? ?? ?? ?? 8B 45 0C C7 00 00 00 00 00 C7 40 04 00 02 00 00 C7 40 08 FF FF FF FF 5D C2 08",
+      "length": 48,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d43a0 equivalent; same codegen, verified match at 0x1D7FA0."
+      }
+    },
+    {
+      "name": "FUN_1000ff80_celprogwriter_ctor",
+      "targetType": "call_target",
+      "callingConvention": "fastcall",
+      "expectedRva": "0xFF80",
+      "hexPattern": "55 8B EC 51 56 8B F1 89 75 FC E8 ?? ?? ?? ?? C7 06 ?? ?? ?? ?? 8B C6 C7 86 41 02 00 00 01 00 00 00 C7 86 45 02 00 00 00 00 00 00 C7 86 49 02 00 00 00 00 00 00 C7 86 4D 02 00 00 00 00 00 00",
+      "length": 63,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_1000dd30 equivalent; identical layout (vtable write + 0x241..0x24d field inits). v10 ctor calls FUN_101c3e60; base-ctor call rel32 wildcarded (v9.5 pattern hardcoded it). Called by delete orchestrator FUN_101ae660 at 0x101ae6af."
+      }
+    },
+    {
+      "name": "FUN_101d2990_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D2990",
+      "hexPattern": "55 8B EC 8B 45 08 56 8B F1 6A FF FF 76 72 89 46 12 8B 45 0C 89 46 16 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 0D 00 00 00",
+      "length": 51,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 40,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x0D (COM interface get) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101cfce0 equivalent (cmd-0x0D COM-interface dispatch; verbatim name getter calls it at 0x101c83df, ~35 callers total). INT3 at match+40 = 0x1D29B8."
+      },
+      "containingFunction": "FUN_101d2990"
+    },
+    {
+      "name": "FUN_101d45c0_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D45C0",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 53 56 8B F1 83 BE AE 00 00 00 00 0F 84 ?? ?? ?? ?? 8B 5D 10 8B 45 08 6A FF C7 03 00 00 00 00 FF 76 72 89 46 12 8B 45 0C 89 46 16 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 0D 00 00 00",
+      "length": 95,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 84,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x0D (local-search fallback) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d15c0 pattern matched here. cmd-0x0D warehouse query invoked by FUN_101e8620 (local BST find) at 0x101e86bc on BST-miss fallback -- reachable in local mode via FUN_101d2a50. INT3 at match+84 = 0x1D4614."
+      },
+      "containingFunction": "FUN_101d45c0"
+    },
+    {
+      "name": "FUN_101d2a50_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D2A50",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 53 56 8B F1 57 83 BE C2 00 00 00 01 75 19 E8 ?? ?? ?? ?? FF 75 0C 8B C8 FF 75 08 E8 ?? ?? ?? ?? 8B F8 E9 ?? ?? ?? ?? 83 BE AE 00 00 00 00 0F 84 ?? ?? ?? ?? 8B 45 0C",
+      "length": 79,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 112,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x0D (get record by type+index) dispatch helper called by _GetMasterRecByType@16"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10-NEW coverage: _GetMasterRecByType@16 (0x1A63B0) calls FUN_101d2a50 directly at 0x101a63dc. Dual-mode: [esi+0xC2]==1 -> InitGlobalLookup+FUN_101e8620 local find; !=1 -> cmd-0x0D server dispatch (thread-check INT3 at 0x1D2AC0, match+112)."
+      },
+      "containingFunction": "FUN_101d2a50"
+    },
+    {
+      "name": "FUN_101d34a0_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D34A0",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 56 8B F1 57 8B 7D 10 83 BE C2 00 00 00 01 75 19 E8 ?? ?? ?? ?? FF 75 0C 8B C8 FF 75 08 E8 ?? ?? ?? ?? 89 07 E9 ?? ?? ?? ?? 83 BE AE 00 00 00 00 0F 84 ?? ?? ?? ?? 8B 45 08 C7 07 00 00 00 00 6A FF FF 76 72 89 46 12 8B 45 0C 89 46 16",
+      "length": 101,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 118,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x0D (server-mode) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10-NEW coverage: ~51 callers including GetDependencies (0x153b95) and find_item_get_name server path (0x1aa77b). INT3 at match+118 = 0x1D3516."
+      },
+      "containingFunction": "FUN_101d34a0"
+    },
+    {
+      "name": "FUN_101d3820_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D3820",
+      "hexPattern": "55 8B EC 56 8B F1 83 BE AE 00 00 00 00 74 7D 53 8B 5D 0C 57 8B 7D 08 6A FF FF 76 72 89 7E 12 89 5E 16 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 0D 00 00 00",
+      "length": 62,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 51,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x0D (general record query) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10-NEW coverage: 11 callers including _CreateEntryEX@24 (0x159cbb) and _GetMasterRecByName@12 (0x1a659b). INT3 at match+51 = 0x1D3853."
+      },
+      "containingFunction": "FUN_101d3820"
+    },
+    {
+      "name": "FUN_101d33b0_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D33B0",
+      "hexPattern": "55 8B EC 8B 45 08 56 8B F1 6A FF FF 76 72 89 46 12 FF 15 ?? ?? ?? ?? FF 15 ?? ?? ?? ?? 3B 46 76 74 01 CC FF 76 6E C7 46 04 19 00 00 00",
+      "length": 45,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 34,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x19 dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10-NEW coverage: called by _CreateEntryEX@24 at 0x159bb9 (insert path). INT3 at match+34 = 0x1D33D2."
+      },
+      "containingFunction": "FUN_101d33b0"
+    },
+    {
+      "name": "FUN_101d3c00_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D3C00",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 81 EC 04 01 00 00 56 8B F1 57 33 FF 39 BE AE 00 00 00 0F 84 ?? ?? ?? ?? FF 75 08 B8 00 20 00 00 66 89 46 1E",
+      "length": 60,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 184,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in second command 0x10 (BST search) dispatch helper"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v10-NEW coverage: second cmd-0x10 dispatcher, caller at 0x1aae0b (warehouse search path adjacent to FindExistPos). INT3 at match+184 = 0x1D3CB8."
+      },
+      "containingFunction": "FUN_101d3c00"
+    },
+    {
+      "name": "FUN_101d48c0_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D4A45",
+      "hexPattern": "74 01 CC FF 76 6E C7 46 04 10 00 00 00 FF 15 ?? ?? ?? ?? 6A FF FF 76 6A FF D7",
+      "length": 26,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 2,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in command 0x10 (BST search non-server mode) dispatch helper FUN_101d48c0"
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d18c0 equivalent. Mid-function anchor like v9.5: pattern matches at 0x1D4A45 (the 74 01 JZ before the INT3 inside FUN_101d48c0, called by bst_search_wrapper at 0x101d380a). Trailing FF D7 (call edi) distinguishes it from the other cmd-0x10 site (0x1D3CB6, which uses FF 15 D4...)."
+      },
+      "containingFunction": "FUN_101d48c0"
+    },
+    {
+      "name": "FUN_101aa720_find_item_get_name",
+      "targetType": "call_target",
+      "callingConvention": "fastcall",
+      "expectedRva": "0x1AA720",
+      "hexPattern": "55 8B EC 83 EC 48 53 8B D9 89 55 F8 56 8B F3 89 5D F4 57 8D 4E 01 8A 06 46 84 C0 75 F9 2B F1 83 CF FF 85 F6 0F 8E ?? ?? ?? ?? 6A 00 E8 ?? ?? ?? ?? 8B F0 C7 45 FC 00 00 00 00 83 C4 04 85 F6 0F 84 ?? ?? ?? ?? 80 3D ?? ?? ?? ?? 01 75 4F 8B 5D 08 8D 45 FC 50 53 FF 75 F8",
+      "length": 89,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101a42d0 equivalent (fastcall: ecx=name, edx=whType; non-server returns ProgId via bst+0x101c7900, server returns verbatim name via FUN_101d34a0+FUN_101c8380). v10 codegen: JLE/JZ widened to near jumps (0F 8E / 0F 84); flag DAT_1024405f replaces DAT_1023aa8f (wildcarded)."
+      },
+      "containingFunction": "FUN_101aa720"
+    },
+    {
+      "name": "FUN_101d37d0_bst_search_wrapper",
+      "targetType": "call_target",
+      "callingConvention": "thiscall",
+      "expectedRva": "0x1D37D0",
+      "hexPattern": "55 8B EC 83 B9 C2 00 00 00 01 56 75 23 E8 ?? ?? ?? ?? FF 75 0C 8B C8 FF 75 08 E8 ?? ?? ?? ?? 8B 75 10 89 06 33 C0 39 06 5E 0F 95 C0 5D C2 0C 00 8B 75 10 56 FF 75 0C FF 75 08 E8 ?? ?? ?? ?? 33 C0 39 06 5E 0F 95 C0 5D C2 0C",
+      "length": 74,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101d05e0 equivalent. [ecx+0xC2]==1 (local): InitGlobalLookup + FUN_101e8bb0 tree-search. !=1 (server): cmd-0x10 helper FUN_101d48c0. Callers: FindExistPos (0x1aa6ce) + find_item_get_name (0x1aa7d4). RET 0xC."
+      }
+    },
+    {
+      "name": "FUN_101c8380_verbatim_name_getter",
+      "targetType": "call_target",
+      "callingConvention": "fastcall",
+      "expectedRva": "0x1C8380",
+      "hexPattern": "55 8B EC 64 A1 00 00 00 00 6A FF 68 ?? ?? ?? ?? 50 64 89 25 00 00 00 00 81 EC 98 00 00 00 57 8B F9 80 7F 1C 00 0F 85 ?? ?? ?? ?? 6A 01 FF B7 18 02 00 00 8D 4D E0 E8 ?? ?? ?? ?? 8B CF C7 45 FC 00 00 00 00 C6 47 1C 01 E8 ?? ?? ?? ?? 8B 4F 10 85 C9",
+      "length": 82,
+      "expectedMatchCount": 1,
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101c36d0 equivalent (ecx=node -> char* at node+0x1D after ProgId/name fixup). Calls FUN_101d2990 (cmd-0x0D) at 0x101c83df and FUN_101d2630 (cmd-0x34) at 0x101c83fc. v10 tail differs: 8B 4F 10 85 C9 (test cached progid) vs v9.5 83 7F 10."
+      }
+    },
+    {
+      "name": "FUN_101c8380_thread_check_INT3",
+      "targetType": "patch_site",
+      "callingConvention": "fastcall",
+      "expectedRva": "0x1C83E9",
+      "hexPattern": "85 C9 75 04 CC 8B 4F 10 8B 47 0C 6A 34 89 48 5E",
+      "length": 16,
+      "expectedMatchCount": 1,
+      "isPatchSite": true,
+      "patch": {
+        "offset": 4,
+        "originalBytes": "CC",
+        "replacementBytes": "90",
+        "originalBytesMask": "FF",
+        "description": "NOP thread-check INT3 in verbatim name getter (FUN_101c8380). INT3 fires when FUN_101d2990 returns 0 (failed to get ProgId)."
+      },
+      "provenance": {
+        "author": "TVS-1",
+        "date": "2026-11-08",
+        "source": "Ghidra disassembly (orlib20.dll.0)",
+        "notes": "v9.5 FUN_101c36d0_thread_check_INT3 equivalent. v10 idiom: 85 C9 75 04 CC (test ecx after storing [edi+0x10]) vs v9.5 85 C0 75 01 CC; register order swapped (8B 4F 10 then 8B 47 0C). INT3 at match+4 = 0x1C83ED, immediately before the cmd-0x34 (6A 34) call at 0x101c83fc."
+      },
+      "containingFunction": "FUN_101c8380"
+    }
+  ],
+  "dataGlobals": [
+    {
+      "name": "errorArrayPtr",
+      "rva": "0x246754",
+      "extractionMethod": "instruction_operand",
+      "sourceSignature": "StartCompilingProcess",
+      "sourceInstructionOffset": 25,
+      "notes": "DAT_10246754 -- global error-array pointer. Resolver: resolveErrorArrayPtrRva() reads opcode 8B 0D at funcRva+0x19 (same offset as v9.5)."
+    },
+    {
+      "name": "errorCount",
+      "rva": "0x246758",
+      "extractionMethod": "instruction_operand",
+      "sourceSignature": "StartCompilingProcess",
+      "sourceInstructionOffset": 33,
+      "notes": "DAT_10246758 -- global uint32 count of error records. Resolver: resolveErrorCountRva() reads opcode A3 at funcRva+0x21 (same offset as v9.5)."
+    },
+    {
+      "name": "errorHinst",
+      "rva": "0x244214",
+      "extractionMethod": "instruction_operand",
+      "sourceSignature": "_CreateEntryEX@24",
+      "sourceInstructionOffset": 133,
+      "notes": "DAT_10244214 -- HINSTANCE for LoadStringA fallback. Resolver: resolveErrorHinstRva() reads opcode 8B 0D at funcRva+0x85 (CHANGED from v9.5's +0x6C). Verified: 8B 0D 14 42 24 10 at 0x10159bc5, followed by PUSH 0x7536 (string resID) -> FUN_10154540 (LoadString-style helper)."
+    }
+  ],
+  "exports": [
+    {
+      "name": "_OrlibInit@12",
+      "rva": "0x119740",
+      "callingConvention": "stdcall",
+      "notes": "v10: ordinal 605, 3 args (const wchar_t* workDirPath, int contextId, int mode). TSDev v10 calls OrlibInit(NULL,1,0)."
+    },
+    {
+      "name": "_OrlibExit@0",
+      "rva": "0x11A810",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": "FindExistPos",
+      "rva": "0x1AA680",
+      "callingConvention": "stdcall",
+      "decorated": false
+    },
+    {
+      "name": "_CreateEntryEX@24",
+      "rva": "0x159B40",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": "_SaveModule_New@20",
+      "rva": "0x15A110",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": "_VerifyModule_New@20",
+      "rva": "0x1690F0",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": "GetWorkareaPath",
+      "rva": "0x1AAB40",
+      "callingConvention": "stdcall",
+      "decorated": false,
+      "notes": "Replaces removed _CloseWarehouseForCurrentThreadAndPath@4 slot in the verified-export set (v10 lacks that export; closeWarehouse() is a no-op-true per Plan B section 4). GetWorkareaPath(buf,size) works bare pre-OrlibInit, returns <Documents>\\TradeStation 10.0\\EasyLanguage\\WorkArea."
+    },
+    {
+      "name": "_LoadTextFileEX@16",
+      "rva": "0x1054D0",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": "_LoadMasterRecsEX@16",
+      "rva": "0x1AB5E0",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": "_GetMasterRecByType@16",
+      "rva": "0x1A63B0",
+      "callingConvention": "stdcall"
+    },
+    {
+      "name": null,
+      "ordinal": 66,
+      "rva": "0x165840",
+      "callingConvention": "cdecl",
+      "notes": "M.1: CELCompiler alloc+ctor wrapper (v10 RVA 0x165840). Ordinal-only [NONAME] export."
+    },
+    {
+      "name": null,
+      "ordinal": 67,
+      "rva": "0x165900",
+      "callingConvention": "stdcall",
+      "notes": "M.1: CELCompiler dtor+free wrapper (v10 RVA 0x165900). Ordinal-only [NONAME] export."
+    },
+    {
+      "name": null,
+      "ordinal": 57,
+      "rva": "0x151DE0",
+      "callingConvention": "stdcall",
+      "notes": "M.3: 0x40A library-change notification sender (v10 RVA 0x151DE0). Ordinal-only [NONAME] export."
+    }
+  ]
+}

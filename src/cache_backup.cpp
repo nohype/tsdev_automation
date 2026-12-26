@@ -5,7 +5,6 @@
 // Pure Win32 + std::filesystem (kernel32 / shell32 / ole32 toolhelp only).
 
 #include "cache_backup.h"
-#include "vss_snapshot.h"
 
 #include <shlobj.h>
 #include <tlhelp32.h>
@@ -105,81 +104,16 @@ DWORD CALLBACK copyProgressCb(LARGE_INTEGER /*totalFileSize*/,
     return PROGRESS_CONTINUE;
 }
 
-// Per-file fallback for ACL-denied copies: reached only when CopyFileExW
-// failed with ERROR_ACCESS_DENIED. Elevated callers hold SE_BACKUP_NAME, so
-// opening the source with FILE_FLAG_BACKUP_SEMANTICS bypasses the ACL; the
-// destination is written normally. Share-locked sources (ERROR_SHARING_
-// VIOLATION, 32) are NOT handled here -- a later slice adds VSS.
-bool copyFileBackupSemantics(const std::wstring& src,
-                             const std::wstring& dst, uint64_t baseDone,
-                             uint64_t totalBytes, const std::wstring& rel,
-                             const CacheProgress& progress, DWORD* err) {
-    HANDLE in = CreateFileW(src.c_str(), GENERIC_READ,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE |
-                                FILE_SHARE_DELETE,
-                            nullptr, OPEN_EXISTING,
-                            FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (in == INVALID_HANDLE_VALUE) {
-        *err = GetLastError();
-        return false;
-    }
-    HANDLE out = CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr,
-                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (out == INVALID_HANDLE_VALUE) {
-        *err = GetLastError();
-        CloseHandle(in);
-        return false;
-    }
-    char buf[64 * 1024];
-    uint64_t moved = 0;
-    bool ok = true;
-    for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(in, buf, sizeof(buf), &got, nullptr)) {
-            *err = GetLastError();
-            ok = false;
-            break;
-        }
-        if (got == 0) break;
-        DWORD put = 0;
-        if (!WriteFile(out, buf, got, &put, nullptr) || put != got) {
-            *err = GetLastError();
-            ok = false;
-            break;
-        }
-        moved += put;
-        if (progress) progress(baseDone + moved, totalBytes, rel);
-    }
-    if (ok) {
-        // Mirror CopyFileExW: carry over all three timestamps and the
-        // attribute mask so the fallback path yields a verbatim copy too.
-        FILETIME ct, at, wt;
-        if (GetFileTime(in, &ct, &at, &wt)) {
-            SetFileTime(out, &ct, &at, &wt);
-        }
-        const DWORD attrs = GetFileAttributesW(src.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES) {
-            SetFileAttributesW(dst.c_str(), attrs);
-        }
-    }
-    CloseHandle(out);
-    CloseHandle(in);
-    return ok;
-}
-
 // Copy `files` from `srcRoot` into `dstRoot` (creating dirs first), reporting
 // progress. On failure fills *errPath / *err (and optionally *errMsg with a
-// verbatim message) and returns false. Sets *usedBackupSemantics when the ACL
-// fallback path copied >= 1 file. When `vss` is non-null (backup path only --
-// restore passes null), lock-class failures (ERROR_SHARING_VIOLATION /
-// ERROR_LOCK_VIOLATION, including a failed backup-semantics retry) fall back
-// to copying the file through `vss`, which is created LAZILY on first need
-// and released by the caller; *usedVss is set when >= 1 file went through it.
+// verbatim message) and returns false. Lock-class failures
+// (ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION) get a targeted message:
+// unelevated callers cannot bypass a locked source, so the actionable fix
+// is to close TradeStation Desktop and retry.
 bool copyTree(const std::wstring& srcRoot, const std::wstring& dstRoot,
               const std::vector<CacheFileEntry>& files, uint64_t totalBytes,
               const CacheProgress& progress, std::wstring* errPath,
-              DWORD* err, bool* usedBackupSemantics, VssSnapshot* vss,
-              bool* usedVss, std::string* errMsg) {
+              DWORD* err, std::string* errMsg) {
     uint64_t done = 0;
     for (const auto& f : files) {
         const std::wstring src = srcRoot + L"\\" + f.relativePath;
@@ -195,73 +129,16 @@ bool copyTree(const std::wstring& srcRoot, const std::wstring& dstRoot,
         CopyCtx ctx{&progress, done, totalBytes, &f.relativePath};
         if (!CopyFileExW(src.c_str(), dst.c_str(), copyProgressCb, &ctx,
                          nullptr, 0)) {
-            DWORD copyErr = GetLastError();
-            bool copied = false;
-            DWORD fbErr = copyErr;
-            // ACL fallback first -- cheaper than a volume snapshot.
-            if (copyErr == ERROR_ACCESS_DENIED &&
-                copyFileBackupSemantics(src, dst, done, totalBytes,
-                                        f.relativePath, progress, &fbErr)) {
-                copied = true;
-                *usedBackupSemantics = true;
+            const DWORD copyErr = GetLastError();
+            if ((copyErr == ERROR_SHARING_VIOLATION ||
+                 copyErr == ERROR_LOCK_VIOLATION) && errMsg) {
+                *errMsg =
+                    "cache backup failed: " + wideToUtf8(f.relativePath) +
+                    " is locked -- close TradeStation Desktop and retry";
             }
-            const bool lockClass =
-                copyErr == ERROR_SHARING_VIOLATION ||
-                copyErr == ERROR_LOCK_VIOLATION ||
-                fbErr == ERROR_SHARING_VIOLATION ||
-                fbErr == ERROR_LOCK_VIOLATION;
-            if (!copied && lockClass && vss) {
-                if (!vss->active()) {
-                    std::string verr;
-                    if (!vss->create(srcRoot, &verr)) {
-                        if (errMsg) {
-                            *errMsg =
-                                "cache backup failed: " +
-                                wideToUtf8(f.relativePath) +
-                                " is locked and volume snapshot unavailable"
-                                " (" +
-                                verr +
-                                ") -- close TradeStation Desktop and retry";
-                        }
-                        *errPath = dst;
-                        *err = fbErr;
-                        return false;
-                    }
-                }
-                const std::wstring shadowSrc = vss->shadowPath(src);
-                // Same dest-write + same progress callback path: only the
-                // source operand changes to the snapshot device.
-                if (!shadowSrc.empty() &&
-                    CopyFileExW(shadowSrc.c_str(), dst.c_str(),
-                                copyProgressCb, &ctx, nullptr, 0)) {
-                    copied = true;
-                    *usedVss = true;
-                } else {
-                    const DWORD se =
-                        shadowSrc.empty() ? 0 : GetLastError();
-                    if (errMsg) {
-                        char detail[96];
-                        std::snprintf(detail, sizeof(detail),
-                                      "shadow copy failed (err=%lu)",
-                                      static_cast<unsigned long>(se));
-                        *errMsg =
-                            "cache backup failed: " +
-                            wideToUtf8(f.relativePath) +
-                            " is locked and volume snapshot unavailable (" +
-                            detail +
-                            ") -- close TradeStation Desktop and retry";
-                    }
-                    *errPath = dst;
-                    *err = se;
-                    return false;
-                }
-            }
-            if (!copied) {
-                if (copyErr == ERROR_ACCESS_DENIED) *err = fbErr;
-                else *err = copyErr;
-                *errPath = dst;
-                return false;
-            }
+            *err = copyErr;
+            *errPath = dst;
+            return false;
         }
         done += f.sizeBytes;
         if (progress) progress(done, totalBytes, f.relativePath);
@@ -270,13 +147,9 @@ bool copyTree(const std::wstring& srcRoot, const std::wstring& dstRoot,
 }
 
 // Write a backup.info (UTF-8 key=value) at `infoPath`. Returns false on
-// failure (GetLastError-style code in *err). When `liveSource` is true a
-// `live_source=true` line is appended -- an honest disclosure that >= 1 file
-// was captured from a live/locked source (VSS snapshot or backup-semantics
-// bypass) and may be torn relative to the writer's in-memory state.
+// failure (GetLastError-style code in *err).
 bool writeBackupInfo(const std::wstring& infoPath, const std::wstring& source,
-                     uint64_t files, uint64_t bytes, DWORD* err,
-                     bool liveSource) {
+                     uint64_t files, uint64_t bytes, DWORD* err) {
     HANDLE h = CreateFileW(infoPath.c_str(), GENERIC_WRITE, 0, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -288,9 +161,8 @@ bool writeBackupInfo(const std::wstring& infoPath, const std::wstring& source,
        << "created=" << localTimestamp() << "\n"
        << "source=" << wideToUtf8(source) << "\n"
        << "files=" << files << "\n"
-       << "bytes=" << bytes << "\n";
-    if (liveSource) ss << "live_source=true\n";
-    ss << "complete=true\n";
+       << "bytes=" << bytes << "\n"
+       << "complete=true\n";
     const std::string text = ss.str();
     DWORD written = 0;
     bool ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()),
@@ -535,15 +407,9 @@ CacheOpResult backupCache(const std::wstring& sourceCacheDir,
 
     std::wstring errPath;
     DWORD err = 0;
-    bool usedBackupSemantics = false;
-    bool usedVss = false;
     std::string copyErrMsg;
-    // Lazily-created VSS snapshot for lock-class source copies. Lives for
-    // the rest of this backup call; released on every exit path via RAII.
-    VssSnapshot vss;
     if (!copyTree(sourceCacheDir, stagingCache, en.files, en.totalBytes,
-                  progress, &errPath, &err, &usedBackupSemantics, &vss,
-                  &usedVss, &copyErrMsg)) {
+                  progress, &errPath, &err, &copyErrMsg)) {
         removeTreeBestEffort(staging);
         return failResult(CacheOpStatus::Error, errPath, err,
                           copyErrMsg.empty() ? "copy into staging failed"
@@ -552,8 +418,7 @@ CacheOpResult backupCache(const std::wstring& sourceCacheDir,
     }
     const std::wstring stagingInfo = staging + L"\\backup.info";
     if (!writeBackupInfo(stagingInfo, sourceCacheDir, en.files.size(),
-                         en.totalBytes, &err,
-                         usedVss || usedBackupSemantics)) {
+                         en.totalBytes, &err)) {
         removeTreeBestEffort(staging);
         return failResult(CacheOpStatus::Error, stagingInfo, err,
                           "cannot write backup.info", start, 0, 0);
@@ -658,8 +523,6 @@ CacheOpResult backupCache(const std::wstring& sourceCacheDir,
     r.elapsedSecs = elapsedSecs(start);
     r.win32Error = 0;
     r.recovered = recovered;
-    r.usedBackupSemantics = usedBackupSemantics;
-    r.usedVss = usedVss;
     if (!sweepSkipped.empty()) {
         r.message =
             "recovery of a parked backup failed; surviving backup kept at " +
@@ -824,11 +687,8 @@ CacheOpResult restoreCache(const std::wstring& backupRoot,
 
     std::wstring errPath;
     DWORD err = 0;
-    bool usedBackupSemantics = false;
-    bool usedVss = false; // restore writes into a fresh dir -- NO VSS
     if (!copyTree(srcTree, cacheDir, en.files, en.totalBytes, progress,
-                  &errPath, &err, &usedBackupSemantics, nullptr, &usedVss,
-                  nullptr)) {
+                  &errPath, &err, nullptr)) {
         // Roll back honestly: the partial new cache must be gone before the
         // parked one can move back (movePath is non-clobbering). Report what
         // ACTUALLY happened, including residue, never a blanket "restored".
@@ -860,7 +720,6 @@ CacheOpResult restoreCache(const std::wstring& backupRoot,
     r.elapsedSecs = elapsedSecs(start);
     r.win32Error = 0;
     r.recovered = recovered;
-    r.usedBackupSemantics = usedBackupSemantics;
     return r;
 }
 

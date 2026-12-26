@@ -6,15 +6,16 @@ Manage your TradeStation EasyLanguage library -- insert, update, delete, check, 
 
 ## Before you start
 
-You need three things:
+You need two things:
 
-1. **TradeStation 9.5 installed** on this machine (TradeStation 10 is *not* supported). The tool finds the standard installation at `C:\Program Files (x86)\TradeStation 9.5` by itself. If yours lives elsewhere, add `--ts-path "<install folder>"` to every command. TradeStation itself does **not** need to be running.
+1. **TradeStation 10.0 installed** on this machine. The tool finds the standard installation at `C:\Program Files (x86)\TradeStation 10.0` by itself. If yours lives elsewhere, add `--ts-path "<install folder>"` to every command. TradeStation itself does **not** need to be running.
 2. **The tool.** Download the `tsdev_automation_*.zip` release and unzip it anywhere. Inside you find `tsdev_cli.exe` (the program) and a `tsdev_automation` folder (a Python package -- only needed if you script in Python).
-3. **An administrator command prompt.** Every `tsdev_cli.exe` command must run from an elevated terminal. To open one: press **Start**, type `cmd` or `powershell`, right-click the result, choose **Run as administrator**. If you forget, the tool just prints that it needs administrator privileges and stops -- nothing breaks.
+
+No administrator rights are needed -- the tool runs as a normal user, just like TradeStation itself.
 
 ## Getting started
 
-In your administrator terminal, `cd` into the folder where you unzipped the bundle, then run `.\tsdev_cli.exe` (in PowerShell the `.\` prefix is required; in cmd.exe plain `tsdev_cli` works too).
+In your terminal, `cd` into the folder where you unzipped the bundle, then run `.\tsdev_cli.exe` (in PowerShell the `.\` prefix is required; in cmd.exe plain `tsdev_cli` works too).
 
 Your EasyLanguage code lives in ordinary text files (`.el` or `.txt`).
 
@@ -111,7 +112,7 @@ The tool updates itself -- no installer, no re-download by hand:
 .\tsdev_cli.exe update v0.1.4  # switch to a specific version
 ```
 
-Windows asks for administrator permission as usual -- click Yes.
+Updating may ask Windows for administrator permission (UAC) because the program file replaces itself -- click Yes. That is the only operation that can prompt.
 To see your version: `.\tsdev_cli.exe --version`.
 
 Self-update exists from v0.1.6 onward. If your copy is v0.1.5 or older, it cannot update itself -- download the new zip one last time by hand; after that, updates are automatic.
@@ -122,22 +123,21 @@ The tool is designed to be fail-safe: every operation is checked, and when Trade
 
 | What you see | What it means | What to do |
 |---|---|---|
-| "requires administrator privileges" | Terminal is not elevated | Re-open it via **Run as administrator** |
 | "not found in the warehouse" | Wrong name or type | Check the exact name with `exists` |
 | Compile errors printed | The EasyLanguage source has errors | Fix the source and run again |
-| "init failed: ..." | TradeStation 9.5 not found | Install TS 9.5, or pass `--ts-path` |
+| "init failed: ..." | TradeStation 10.0 not found | Install TS 10.0, or pass `--ts-path` |
 | A run aborts midway with a watchdog or safety message | TradeStation's background process is in a bad state | Close TradeStation/TSDev (restart the PC if it persists), then re-run; already-completed items are fine |
 
 If a TradeStation error or crash window pops up while a command runs, the operation did **not** succeed -- read the message, close the popup, close TradeStation/TSDev, and try again.
 
 ## Using it from Python
 
-The bundled `tsdev_automation` package wraps the CLI. Python 3.14+, standard library only. `TsDevClient` elevates itself automatically -- you get **one UAC prompt** per session (none if Python is already running as administrator), no administrator terminal needed:
+The bundled `tsdev_automation` package wraps the CLI. Python 3.14+, standard library only. No elevation needed -- `TsDevClient` runs the CLI as a normal subprocess:
 
 ```python
 from tsdev_automation import TsDevClient
 
-client = TsDevClient()          # auto-elevation on by default
+client = TsDevClient()          # serve broker on by default
 
 client.insert('function', 'MyFn', '.\\MyFn.el')
 r = client.exists('function', 'MyFn')

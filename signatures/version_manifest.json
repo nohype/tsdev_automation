@@ -2,29 +2,29 @@
   "schemaVersion": 1,
   "manifest": [
     {
-      "fileVersion": "9.50.01.3344",
-      "peTimestamp": "0x5C01735E",
-      "fileSize": 4924400,
-      "sha256": "318DB24A4F41BDB9FF69E2E647026B788706904CF887CBB0A953E003DB22EC18",
-      "textVsize": "0x1F72FC",
-      "textRawSize": "0x1F7400",
+      "fileVersion": "10.00.12.1507",
+      "peTimestamp": "0x6AFB75E3",
+      "fileSize": 5036072,
+      "sha256": "E08849B6727947AAB5FC659DF557C57D338D9D97B90336F353307BDFA2E826D8",
+      "textVsize": "0x1FEF46",
+      "textRawSize": "0x1FF000",
       "textRva": "0x1000",
       "imageBase": "0x10000000",
-      "exportCount": 699,
-      "exportNamedCount": 636,
-      "exportHighestOrdinal": 708,
+      "exportCount": 712,
+      "exportNamedCount": 649,
+      "exportHighestOrdinal": 721,
       "exportOrdinalBase": 10,
-      "productVersion": "9.50.01.3344",
+      "productVersion": "10.00.12.1507",
       "productName": "EasyLanguage",
       "fileDescription": "Omega EasyLanguage",
       "companyName": "TradeStation Technologies, Inc.",
       "internalName": "OR_LIB",
       "originalFilename": "OR_LIB.DLL",
-      "signatureSetFile": "v9.50.01.3344.json",
-      "signatureSetId": 1,
+      "signatureSetFile": "v10.00.12.1507.json",
+      "signatureSetId": 2,
       "verified": true,
-      "verifiedDate": "2026-08-17",
-      "notes": "Historical baseline only; no current verification or acceptance result is claimed"
+      "verifiedDate": "2026-11-08",
+      "notes": "TS10-exclusive pin per owner decision: v9.5 sigset/manifest removed. 27 signatures / 16 INT3 patch sites."
     }
   ]
 }

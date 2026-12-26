@@ -34,8 +34,8 @@
 //   and patch-site RVAs at runtime via OrlibResolver (signature-based
 //   resolution) rather than as hardcoded compile-time constants. This avoids
 //   the fragility of fixed RVAs: a hardcoded RVA is valid only for a single
-//   tested build (FileVersion 9.50.01.3344; see
-//   signatures/v9.50.01.3344.json for the PE timestamp and all version
+//   tested build (FileVersion 10.00.12.1507; see
+//   signatures/v10.00.12.1507.json for the PE timestamp and all version
 //   indicators). If TradeStation ships a rebuild -- even one with the same
 //   FileVersion -- the linker may shift code, and every hardcoded RVA would
 //   silently point at the wrong bytes. The result is a crash or, worse, a
@@ -161,14 +161,14 @@
 //       m_orlib = LoadLibraryW(L"orlib20.dll");
 //       m_orlibBase = (DWORD_PTR)m_orlib;
 //       m_pStartCompiling = (StartCompilingProcess_t)(m_orlibBase + <RVA>);
-//       m_pOrlibInit = resolveOrThrow<OrlibInit_t>("_OrlibInit@8");
+//       m_pOrlibInit = resolveOrThrow<OrlibInit_t>("_OrlibInit@12");
 //       applyThreadCheckPatches();  // uses hardcoded RVAs
 //
 //     After (TVS-B.5):
 //       OrlibResolver resolver(L"orlib20.dll");
 //       m_pStartCompiling = resolver.resolveStartCompilingProcess();
 //       m_pOrlibInit      = resolver.resolveOrlibInit();
-//       resolver.applyPatch("FUN_101d0950_thread_check_INT3");
+//       resolver.applyPatch("FUN_101d3a50_thread_check_INT3");
 //
 //   The resolver owns the HMODULE and base address; TsDevLib holds a resolver
 //   instance (or pointer) and queries it. No public method signature on
@@ -201,7 +201,7 @@ namespace tsdev {
 
 // ---------------------------------------------------------------------------
 // Forward reference to the TVS-B.1 signature definitions.
-// signatures/v9.50.01.3344.json (source of truth) is code-generated into
+// signatures/v10.00.12.1507.json (source of truth) is code-generated into
 // signatures.gen.h, which defines SignatureDef and kSignatures[] (see
 // docs/SIGNATURE_CATALOG.md for the current signature-definition count).
 // The resolver consumes these at runtime. The struct is re-declared here
@@ -213,7 +213,7 @@ namespace tsdev {
 /// \brief A single byte signature with wildcard mask.
 ///
 /// Mirrors `SignatureDef` from `signatures.gen.h` (generated from
-/// `signatures/v9.50.01.3344.json`) but uses
+/// `signatures/v10.00.12.1507.json`) but uses
 /// structured byte arrays instead of hex strings so the resolver can scan
 /// without parsing at runtime. The implementation (TVS-B.4) converts the
 /// `kSignatures[]` hex patterns into this form at startup (or compile time).
@@ -242,12 +242,12 @@ struct OrlibSignatureDef {
 /// \brief Identifies which signature set to use for a DLL version.
 /// \see docs/VERSION_DETECTION.md Sec. 6.2.
 ///
-/// The full enum definition (with enumerators SIGSET_NONE, SIGSET_V9_50_01_3344,
+/// The full enum definition (with enumerators SIGSET_NONE, SIGSET_V10_00_12_1507,
 /// etc.) is OWNED by the generated header signatures.gen.h, which defines it
 /// BEFORE including orlib_resolver.h. This forward declaration is sufficient
 /// for using SignatureSetId as a by-value struct member (the underlying type
 /// uint16_t is fixed, so the size is known). Translation units that reference
-/// enum VALUES (e.g. SIGSET_V9_50_01_3344) must include signatures.gen.h to
+/// enum VALUES (e.g. SIGSET_V10_00_12_1507) must include signatures.gen.h to
 /// get the full definition.
 enum SignatureSetId : uint16_t;
 
@@ -255,32 +255,32 @@ enum SignatureSetId : uint16_t;
 ///
 /// Maps orlib20.dll version indicators to a signature set. Compiled in as a
 /// constexpr array (no runtime JSON parsing). One entry per known-tested DLL
-/// version. Currently one entry (9.50.01.3344).
+/// version. Currently one entry (10.00.12.1507).
 ///
 /// \see docs/VERSION_DETECTION.md Sec. 6.2 for field-by-field documentation.
 struct OrlibVersionManifestEntry {
     // --- Tier 1: primary key (PE version resource) ---
-    const char* fileVersion;       ///< e.g. "9.50.01.3344" (manifest key).
+    const char* fileVersion;       ///< e.g. "10.00.12.1507" (manifest key).
 
     // --- Tier 2: secondary cross-check (cheap, catches rebuilds) ---
-    uint32_t    peTimestamp;       ///< COFF TimeDateStamp (see signatures/v9.50.01.3344.json).
-    uint32_t    fileSize;          ///< File size in bytes (e.g. 4924400).
+    uint32_t    peTimestamp;       ///< COFF TimeDateStamp (see signatures/v10.00.12.1507.json).
+    uint32_t    fileSize;          ///< File size in bytes (e.g. 5036072).
 
     // --- Tier 3: tertiary confirmation (definitive, expensive) ---
     const char* sha256;            ///< Uppercase hex, 64 chars, no spaces.
 
     // --- Additional indicators (sanity checks, near-free) ---
-    uint32_t    textVsize;         ///< .text virtual size (see signatures/v9.50.01.3344.json).
-    uint32_t    textRawSize;       ///< .text raw size (see signatures/v9.50.01.3344.json).
-    uint32_t    textRva;           ///< .text RVA (see signatures/v9.50.01.3344.json).
-    uint32_t    imageBase;         ///< Optional header ImageBase (see signatures/v9.50.01.3344.json).
-    uint16_t    exportCount;       ///< NumberOfFunctions (e.g. 699).
-    uint16_t    exportNamedCount;  ///< NumberOfNames (e.g. 636).
-    uint16_t    exportHighestOrdinal; ///< e.g. 708.
+    uint32_t    textVsize;         ///< .text virtual size (see signatures/v10.00.12.1507.json).
+    uint32_t    textRawSize;       ///< .text raw size (see signatures/v10.00.12.1507.json).
+    uint32_t    textRva;           ///< .text RVA (see signatures/v10.00.12.1507.json).
+    uint32_t    imageBase;         ///< Optional header ImageBase (see signatures/v10.00.12.1507.json).
+    uint16_t    exportCount;       ///< NumberOfFunctions (e.g. 712).
+    uint16_t    exportNamedCount;  ///< NumberOfNames (e.g. 649).
+    uint16_t    exportHighestOrdinal; ///< e.g. 721.
     uint16_t    exportOrdinalBase;    ///< e.g. 10.
 
     // --- PE version resource metadata (sanity / human-readable) ---
-    const char* productVersion;    ///< e.g. "9.50.01.3344".
+    const char* productVersion;    ///< e.g. "10.00.12.1507".
     const char* productName;       ///< e.g. "EasyLanguage".
     const char* fileDescription;   ///< e.g. "Omega EasyLanguage".
     const char* companyName;       ///< e.g. "TradeStation Technologies, Inc."
@@ -328,7 +328,7 @@ struct VersionDescriptor {
 
 /// \brief Describes a resolved patch site (address + expected/original bytes).
 struct PatchSiteDescriptor {
-    std::string         name;             ///< Patch-site name (e.g. "FUN_101d0950_thread_check_INT3").
+    std::string         name;             ///< Patch-site name (e.g. "FUN_101d3a50_thread_check_INT3").
     uintptr_t           patchRva;         ///< RVA of the patch site (where bytes are written).
     uintptr_t           sigMatchRva;      ///< RVA where the signature matched (containing function entry).
     int                 patchOffset;      ///< Offset from sig match to patch site.
@@ -382,7 +382,10 @@ private:
 // ===========================================================================
 
 // --- 7 core named exports (all __stdcall) ---
-typedef BOOL (__stdcall *OrlibInitFn)(const char* workDirPath, int contextId);
+// v10: _OrlibInit@12 takes 3 args -- a WIDE workDir path, contextId, and a
+// mode flag (TSDev.exe v10 calls OrlibInit(NULL, 1, 0), call site 0x004A147F).
+typedef BOOL (__stdcall *OrlibInitFn)(const wchar_t* workDirPath,
+                                      int contextId, int mode);
 typedef BOOL (__stdcall *OrlibExitFn)(void);
 typedef int  (__stdcall *FindExistPosFn)(const char* name, int warehouseType);
 typedef int  (__stdcall *CreateEntryEXFn)(int whType, int secondary,
@@ -409,14 +412,15 @@ typedef void* (__cdecl *InitGlobalLookupFn)(void);
 //   tsdev_lib.cpp). The resolver returns void* for this target.
 // Target 7: GetWarehouse -- __cdecl, 1 arg (path; 0=default).
 typedef void* (__cdecl *GetWarehouseFn)(int pathParam);
-// Target 8: FUN_101a8360 delete orchestrator -- __fastcall (ECX=whType,
+// Target 8: FUN_101ae660 delete orchestrator -- __fastcall (ECX=whType,
 //   EDX=progId, no stack args). Invoked via inline asm in production code.
 //   Stored as void*.
 
 // --- Workstream M slice M.1: CELCompiler alloc/destroy via orlib20 ordinals ---
 // TSDev allocates+constructs the CELCompiler via orlib20 ordinal export 66
-// (FUN_10165f70 = operator_new(0x58) + ctor FUN_10165a00) and destructs+frees
-// via ordinal 67 (FUN_10165fd0 = dtor FUN_10165ac0 + operator delete(p,0x58)).
+// (v10: FUN_10165840; operator_new(0x58) with the ctor body inlined) and
+// destructs+frees via ordinal 67 (FUN_10165900 = member-dtor helper calls
+// + operator delete(p,0x58); RET 4 verified on v10).
 // Calling conventions are documented in the historical M.1 handoff
 // (`docs/M1_HANDOFF.md` Sec. R-M.1.1); the raw Ghidra note is transient and
 // unavailable in a fresh checkout:
@@ -433,7 +437,7 @@ typedef void* (__cdecl *CELCompilerAllocFn)(void);      // ordinal 66
 typedef void  (__stdcall *CELCompilerDestroyFn)(void*); // ordinal 67
 
 // Workstream M slice M.3: 0x40A library-change notification sender.
-// orlib20 ordinal 57 (FUN_101526f0), __stdcall, RET 8 (2 dword args):
+// orlib20 ordinal 57 (v10: FUN_10151de0), __stdcall, RET 8 (2 dword args):
 //   void NotifyLibChanged(unsigned short category, unsigned short progId)
 // Internally packs lParam=(category<<16)|(progId&0xFFFF), wParam=0,
 // msg=0x40A, and calls tslib!PosMessageToClients (async PostMessageW to
@@ -443,6 +447,14 @@ typedef void  (__stdcall *CELCompilerDestroyFn)(void*); // ordinal 67
 // resolveExportByOrdinal(57), not by name.
 typedef void (__stdcall *NotifyLibChangedFn)(unsigned short category,
                                              unsigned short progId); // ordinal 57
+
+// TS10: named export GetWorkareaPath (orlib20 ord 544 in v10), __stdcall,
+// RET 8 (2 args): writes the configured workarea path as ANSI text
+// (CP_ACP) into buf, capped at bufsize. Verified callable from a bare
+// process without OrlibInit -- returns e.g.
+// "C:\Users\<user>\Documents\TradeStation 10.0\EasyLanguage\WorkArea"
+// (see docs/evidence/ts10/install_and_paths.md + probes/WaPath.cs).
+typedef void (__stdcall *GetWorkareaPathFn)(char* buf, int bufsize);
 
 // ===========================================================================
 // OrlibResolver
@@ -497,7 +509,7 @@ public:
     /// \param size   Size of the buffer in bytes.
     /// \param base   Simulated image base address (for RVA arithmetic in
     ///               tests). Use the real DLL's ImageBase (see
-    ///               signatures/v9.50.01.3344.json) to match, or any
+    ///               signatures/v10.00.12.1507.json) to match, or any
     ///               value -- the resolver uses RVAs internally.
     /// \throws OrlibResolverError if the buffer is too small or the PE
     ///         headers are invalid.
@@ -608,14 +620,14 @@ public:
 
     /// \brief Resolve Target 1: StartCompilingProcess (__cdecl).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     /// \return Typed function pointer (StartCompilingProcessFn).
     /// \throws OrlibResolverError if the signature does not match uniquely.
     StartCompilingProcessFn resolveStartCompilingProcess();
 
     /// \brief Resolve Target 2: EndCompilingProcess (__fastcall).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     /// \return Typed function pointer (EndCompilingProcessFn).
     /// \throws OrlibResolverError if the signature does not match uniquely.
     EndCompilingProcessFn resolveEndCompilingProcess();
@@ -626,8 +638,9 @@ public:
     /// Workstream M slice M.1 replaced the old signature-scanned
     /// resolveCELCompilerCtor() (raw ctor at RVA 0x165A00) with ordinal-based
     /// resolution. TSDev reaches the CELCompiler constructor EXCLUSIVELY
-    /// through orlib20 ordinal export 66 (FUN_10165f70 = operator_new(0x58)
-    /// + ctor FUN_10165a00), NEVER via a direct call to the raw ctor. The
+    /// through orlib20 ordinal export 66 (v10: FUN_10165840 =
+    /// operator_new(0x58) + inlined ctor body), NEVER via a direct call to
+    /// the raw ctor. The
     /// ordinal wrapper allocates the 0x58-byte object AND constructs it in
     /// one call, returning the pointer (or NULL on alloc failure). The
     /// caller must NOT separately malloc/memset the object -- ordinal 66 does
@@ -648,8 +661,9 @@ public:
     /// Workstream M slice M.1 replaced the old signature-scanned
     /// resolveCELCompilerDtor() (raw dtor at RVA 0x165AC0) with ordinal-based
     /// resolution. TSDev reaches the CELCompiler destructor EXCLUSIVELY
-    /// through orlib20 ordinal export 67 (FUN_10165fd0 = dtor FUN_10165ac0
-    /// + operator delete(p, 0x58)). The ordinal wrapper destructs AND frees
+    /// through orlib20 ordinal export 67 (v10: FUN_10165900 = member-dtor
+    /// helper calls + operator delete(p, 0x58)). The ordinal wrapper
+    /// destructs AND frees
     /// the object in one call. The caller must NOT separately std::free the
     /// pointer -- ordinal 67 does both internally (calling std::free after
     /// would double-free).
@@ -669,7 +683,7 @@ public:
     /// returns void).
     ///
     /// Workstream M slice M.3: TSDev posts the 0x40A library-change
-    /// notification by calling orlib20 ordinal 57 (FUN_101526f0) after a
+    /// notification by calling orlib20 ordinal 57 (v10: FUN_10151de0) after a
     /// successful verify (FUN_00453f70) and after a successful
     /// category-gated delete (FUN_10159ae0). The wrapper is an ordinal-only
     /// [NONAME] export, so it is resolved via resolveExportByOrdinal(57),
@@ -691,14 +705,14 @@ public:
 
     /// \brief Resolve Target 5: InitGlobalLookup (__cdecl).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     /// \return Typed function pointer (InitGlobalLookupFn).
     /// \throws OrlibResolverError if the signature does not match uniquely.
     InitGlobalLookupFn resolveInitGlobalLookup();
 
     /// \brief Resolve Target 6: DeleteFromTree (__thiscall).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     ///
     /// Returns void* because MSVC has no __thiscall function-pointer type.
     /// The caller invokes it via inline asm (see callDeleteFromTree in
@@ -711,19 +725,19 @@ public:
 
     /// \brief Resolve Target 7: GetWarehouse (__cdecl).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     ///
     /// Note: resolved and stored but NOT called in the current production
-    /// flow -- the delete orchestrator (FUN_101a8360) calls it internally.
+    /// flow -- the delete orchestrator (FUN_101ae660) calls it internally.
     /// Retained as a resolved-but-unused CALL_TARGET.
     ///
     /// \return Typed function pointer (GetWarehouseFn).
     /// \throws OrlibResolverError if the signature does not match uniquely.
     GetWarehouseFn resolveGetWarehouse();
 
-    /// \brief Resolve Target 8: FUN_101a8360 delete orchestrator (__fastcall).
+    /// \brief Resolve Target 8: FUN_101ae660 delete orchestrator (__fastcall).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     ///
     /// Returns void* because this function is invoked via inline asm
     /// (ECX=whType, EDX=progId -- see callDeleteOrchestrator in tsdev_lib.cpp).
@@ -732,9 +746,9 @@ public:
     /// \throws OrlibResolverError if the signature does not match uniquely.
     void* resolveDeleteOrchestrator();
 
-    /// \brief Resolve Target 9: FUN_101d43a0 type-array builder (__stdcall).
+    /// \brief Resolve Target 9: FUN_101d7fa0 type-array builder (__stdcall).
     /// RVA resolved at runtime via signature scan (see
-    /// signatures/v9.50.01.3344.json).
+    /// signatures/v10.00.12.1507.json).
     ///
     /// Returns void* because this function is invoked via inline asm
     /// (stdcall: 2 stack args -- category, outArray -- see callBuildTypeArray
@@ -744,26 +758,26 @@ public:
     /// \throws OrlibResolverError if the signature does not match uniquely.
     void* resolveBuildTypeArray();
 
-    /// \brief Resolve Target 10: FUN_1000dd30 CELProgramWriter constructor
+    /// \brief Resolve Target 10: FUN_1000ff80 CELProgramWriter constructor
     /// (__fastcall: ECX=this/buffer). RVA resolved at runtime via signature
-    /// scan (see signatures/v9.50.01.3344.json).
+    /// scan (see signatures/v10.00.12.1507.json).
     ///
     /// Returns void* because this function is invoked via inline asm
     /// (fastcall: ECX=buffer -- see callCelProgramWriterCtor in
     /// tsdev_lib.cpp). Used by refreshCache() to initialize the output
-    /// buffer before calling FUN_101d0950 (cmd 0x0F dispatch).
+    /// buffer before calling FUN_101d3a50 (cmd 0x0F dispatch).
     ///
     /// \return Raw function pointer (void* -- invoke via inline asm).
     /// \throws OrlibResolverError if the signature does not match uniquely.
     void* resolveCelProgramWriterCtor();
 
-    /// \brief Resolve FUN_101a42d0 -- find item by name + get verbatim stored
+    /// \brief Resolve FUN_101aa720 -- find item by name + get verbatim stored
     /// name (__fastcall: ECX=searchName, EDX=componentType, stack=warehouse,
     /// outVerbatimName; RET 0x8). RVA resolved at runtime via signature scan
-    /// (see signatures/v9.50.01.3344.json).
+    /// (see signatures/v10.00.12.1507.json).
     ///
     /// This is the official TSDev function for finding an item and getting
-    /// its verbatim stored name. In server mode (DAT_1023aa8f == 1), it
+    /// its verbatim stored name. In server mode (DAT_1024405f == 1), it
     /// performs a BST search and lazily fetches the verbatim name from the
     /// server via command 0x34. The stored name comes from the WAREHOUSE
     /// SERVER, not from source text (HARD RULE 0).
@@ -772,7 +786,7 @@ public:
     /// \throws OrlibResolverError if the signature does not match uniquely.
     void* resolveFindItemGetName();
 
-    /// \brief Resolve FUN_101d05e0 -- BST search wrapper (non-server mode)
+    /// \brief Resolve FUN_101d37d0 -- BST search wrapper (non-server mode)
     /// (__thiscall: ECX=warehouse, stack=(typeFilter, name, *outNode);
     /// RET 0xC). Returns bool (1=found, 0=not found). Stores BST node
     /// pointer in *outNode.
@@ -781,7 +795,7 @@ public:
     /// \throws OrlibResolverError if the signature does not match uniquely.
     void* resolveBstSearchWrapper();
 
-    /// \brief Resolve FUN_101c36d0 -- verbatim name getter
+    /// \brief Resolve FUN_101c8380 -- verbatim name getter
     /// (__fastcall: ECX=node pointer, no stack args; RET). Returns char*
     /// to the verbatim stored name at node+0x1D.
     ///
@@ -798,7 +812,7 @@ public:
     // The decorated names match src/tsdev_lib.cpp lines 367-377.
     // ------------------------------------------------------------------------
 
-    /// \brief Resolve export: _OrlibInit@8 (__stdcall).
+    /// \brief Resolve export: _OrlibInit@12 (__stdcall, 3 args on v10).
     /// \throws OrlibResolverError if GetProcAddress / export-table parse fails.
     OrlibInitFn resolveOrlibInit();
 
@@ -827,6 +841,12 @@ public:
     VerifyModule_NewFn resolveVerifyModuleNew();
 
     /// \brief Resolve export: _CloseWarehouseForCurrentThreadAndPath@4 (__stdcall).
+    ///
+    /// REMOVED in orlib20 v10 -- on the pinned v10 DLL this always throws
+    /// OrlibResolverError. The production init path catches that and runs
+    /// closeWarehouse() as a successful no-op (docs/TS10_PLAN_B_compat.md
+    /// Sec. 4). Retained only so the throw is explicit rather than a null
+    /// deref.
     /// \throws OrlibResolverError if GetProcAddress / export-table parse fails.
     CloseWarehouseFn resolveCloseWarehouse();
 
@@ -836,7 +856,7 @@ public:
     /// publicly for resolving ad-hoc exports.
     ///
     /// \param decoratedName Export name as it appears in the export table
-    ///                      (e.g. "_OrlibInit@8", "FindExistPos").
+    ///                      (e.g. "_OrlibInit@12", "FindExistPos").
     /// \return Raw FARPROC (caller casts to the appropriate typedef).
     /// \throws OrlibResolverError if the export is not found.
     FARPROC resolveExport(const char* decoratedName);
@@ -877,7 +897,7 @@ public:
     ///
     /// Does NOT validate original bytes yet -- call validatePatchSite() next.
     ///
-    /// \param name Patch-site name (e.g. "FUN_101d0950_thread_check_INT3").
+    /// \param name Patch-site name (e.g. "FUN_101d3a50_thread_check_INT3").
     /// \return PatchSiteDescriptor with all patch metadata.
     /// \throws OrlibResolverError if the containing-function signature does
     ///         not match uniquely.
@@ -940,7 +960,7 @@ public:
     /// read-only); only validation is performed. This lets tests verify that
     /// patch sites contain expected bytes without actually patching.
     ///
-    /// \param name Patch-site name (e.g. "FUN_101d0950_thread_check_INT3").
+    /// \param name Patch-site name (e.g. "FUN_101d3a50_thread_check_INT3").
     /// \return true if the patch was applied (or was already applied).
     /// \throws OrlibResolverError if the signature doesn't match, the
     ///         original bytes don't match, or VirtualProtect fails.
@@ -948,27 +968,27 @@ public:
 
     // --- Specific patch-site convenience methods ---------------------------
 
-    /// \brief Resolve & validate Target 10: FUN_101d0950 thread-check INT3.
+    /// \brief Resolve & validate Target 10: FUN_101d3a50 thread-check INT3.
     ///
     /// Containing function and patch RVAs are resolved at runtime via
-    /// signature scan (see signatures/v9.50.01.3344.json); patch at offset
+    /// signature scan (see signatures/v10.00.12.1507.json); patch at offset
     /// 0x43. Original byte: 0xCC (INT3). Replacement: 0x90 (NOP). Command
     /// 0x0F (load program) dispatch helper.
     /// \return PatchSiteDescriptor for this thread-check patch.
     PatchSiteDescriptor resolveThreadCheck1();
 
-    /// \brief Resolve & validate Target 11: FUN_101cf5b0 thread-check INT3.
+    /// \brief Resolve & validate Target 11: FUN_101d2630 thread-check INT3.
     ///
     /// Containing function and patch RVAs are resolved at runtime via
-    /// signature scan (see signatures/v9.50.01.3344.json); patch at offset
+    /// signature scan (see signatures/v10.00.12.1507.json); patch at offset
     /// 0x24. Original byte: 0xCC. Replacement: 0x90. General dispatch helper.
     /// \return PatchSiteDescriptor for this thread-check patch.
     PatchSiteDescriptor resolveThreadCheck2();
 
-    /// \brief Resolve & validate Target 12: FUN_101d1fa0 thread-check INT3.
+    /// \brief Resolve & validate Target 12: FUN_101d4ed0 thread-check INT3.
     ///
     /// Containing function and patch RVAs are resolved at runtime via
-    /// signature scan (see signatures/v9.50.01.3344.json); patch at offset
+    /// signature scan (see signatures/v10.00.12.1507.json); patch at offset
     /// 0x28. Original byte: 0xCC. Replacement: 0x90. Command 0x17
     /// (save/commit) dispatch helper.
     /// \return PatchSiteDescriptor for this thread-check patch.
@@ -994,7 +1014,7 @@ public:
     /// Referenced by StartCompilingProcess (Target 1) via
     /// `MOV ECX, [<error array ptr>]`. The 4-byte absolute address
     /// operand is extracted from that instruction and converted to an RVA.
-    /// See signatures/v9.50.01.3344.json for the data-global RVAs.
+    /// See signatures/v10.00.12.1507.json for the data-global RVAs.
     ///
     /// \return RVA of the error-record array pointer global.
     /// \throws OrlibResolverError if the referencing function signature
@@ -1005,7 +1025,7 @@ public:
     ///
     /// Referenced by StartCompilingProcess (Target 1) via
     /// `MOV [<error count>], EAX`. Extracted from the same function.
-    /// See signatures/v9.50.01.3344.json for the data-global RVAs.
+    /// See signatures/v10.00.12.1507.json for the data-global RVAs.
     /// \return RVA of the error-record count global.
     /// \throws OrlibResolverError on resolution failure.
     uintptr_t resolveErrorCountRva();
@@ -1015,7 +1035,7 @@ public:
     /// Referenced by _CreateEntryEX@24 (resolved export) at instruction
     /// offset 0x6C via `MOV ECX, [<HINSTANCE>]` (opcode 8B 0D). The 4-byte
     /// absolute address operand is extracted from that instruction and
-    /// converted to an RVA. See signatures/v9.50.01.3344.json for the
+    /// converted to an RVA. See signatures/v10.00.12.1507.json for the
     /// data-global RVAs.
     ///
     /// \return RVA of the HINSTANCE global.
@@ -1075,7 +1095,7 @@ protected:
     ///
     /// Uses GetFileVersionInfoW / VerQueryValueW (production) or parses the
     /// resource section from the in-memory buffer (test).
-    /// \return FileVersion string (e.g. "9.50.01.3344").
+    /// \return FileVersion string (e.g. "10.00.12.1507").
     /// \throws OrlibResolverError if the version resource cannot be read.
     virtual std::string readFileVersion();
 

@@ -77,12 +77,59 @@ def fake_cli(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(fake_cli: Path) -> TsDevClient:
-    c = TsDevClient(cli_path=str(fake_cli), use_serve=False)
-    # Force elevated so the direct-subprocess path is exercised without
-    # tripping the use_serve=False / non-elevated elevation guard.  These
-    # tests mock subprocess.run and are not concerned with real elevation.
-    c._is_elevated = True
-    return c
+    # use_serve=False -> the direct subprocess.run path; TS10 needs no
+    # elevation for it (docs/TS10_PLAN_A_elevation_removal.md).
+    return TsDevClient(cli_path=str(fake_cli), use_serve=False)
+
+
+def _patch_serve_spawn(
+    monkeypatch,
+    captured: dict | None = None,
+    handle: int = 4242,
+    pid: int = 4242,
+    handshake: Path | None = None,
+    pipe_name: str = r"\\.\pipe\tsdev_test_fake",
+    popen_exc: BaseException | None = None,
+    openprocess_ret: int | None = None,
+) -> int:
+    """Patch the ``_ServeBroker`` same-user spawn for ``start()`` tests.
+
+    ``start()`` launches the broker via ``subprocess.Popen`` (TS10: same-user,
+    no UAC) and then ``OpenProcess`` for an owned handle.  This helper fakes
+    both: the fake ``Popen`` records the command-line string as
+    ``captured["cmdline"]`` and the parameter tail (after the closing quote of
+    the quoted exe path) as ``captured["parameters"]``; the fake
+    ``OpenProcess`` returns ``openprocess_ret`` (defaults to ``handle``).
+
+    When ``handshake`` is given, the fake writes ``pipe_name`` to it on spawn
+    (the real broker writes the pipe-name file itself after launching), so the
+    start() poll finds it.  ``popen_exc`` makes the Popen call raise instead
+    (spawn-failure tests).  Returns the handle value
+    ``broker._process_handle`` should end up with.
+    """
+
+    class _FakePopen:
+        def __init__(self, cmdline, **kwargs):
+            if popen_exc is not None:
+                raise popen_exc
+            if captured is not None:
+                captured["cmdline"] = cmdline
+                parts = cmdline.split('" ', 1)
+                captured["parameters"] = parts[1] if len(parts) > 1 else cmdline
+            if handshake is not None:
+                Path(handshake).write_text(pipe_name, encoding="utf-8")
+            self.pid = pid
+            self.killed = False
+
+        def kill(self):
+            self.killed = True
+
+    ret = handle if openprocess_ret is None else openprocess_ret
+    monkeypatch.setattr("tsdev_automation.client.subprocess.Popen", _FakePopen)
+    monkeypatch.setattr(
+        "tsdev_automation.client._kernel32.OpenProcess", lambda *a, **k: ret
+    )
+    return ret
 
 
 def _success_json(op: str, type_: str, name: str, prog_id: int = 42, ell: str = "C:/x.ell") -> str:
@@ -280,7 +327,6 @@ class TestSingleItem:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), ts_path="C:/TS", use_serve=False)
-        c._is_elevated = True
         c.delete("strategy", "X")
         assert "--ts-path" in seen["cmd"]
         assert "C:/TS" in seen["cmd"]
@@ -356,7 +402,6 @@ class TestUpsert:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), ts_path="C:/TS", use_serve=False)
-        c._is_elevated = True
         c.upsert("strategy", "MyStrat", "input(close, 1);")
         assert "--ts-path" in seen["cmd"]
         assert "C:/TS" in seen["cmd"]
@@ -419,7 +464,6 @@ class TestExists:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), ts_path="C:/TS", use_serve=False)
-        c._is_elevated = True
         c.exists("strategy", "MyStrat")
         assert "--ts-path" in seen["cmd"]
         assert "C:/TS" in seen["cmd"]
@@ -753,7 +797,6 @@ class TestGetSource:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), ts_path="C:/TS", use_serve=False)
-        c._is_elevated = True
         c.get_source("strategy", "MyStrat")
         assert "--ts-path" in seen["cmd"]
         assert "C:/TS" in seen["cmd"]
@@ -1538,7 +1581,6 @@ class TestVerboseForwarding:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, verbose=1)
-        c._is_elevated = True
         c.exists("strategy", "X")
         assert seen["cmd"] == [str(c.cli_path), "-v", "--json", "exists", "strategy", "X"]
 
@@ -1551,7 +1593,6 @@ class TestVerboseForwarding:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, verbose=2)
-        c._is_elevated = True
         c.exists("strategy", "X")
         assert seen["cmd"] == [str(c.cli_path), "-v", "-v", "--json", "exists", "strategy", "X"]
 
@@ -1564,7 +1605,6 @@ class TestVerboseForwarding:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, verbose=99)
-        c._is_elevated = True
         assert c.verbose == 2
         c.exists("strategy", "X")
         assert seen["cmd"].count("-v") == 2
@@ -1578,7 +1618,6 @@ class TestVerboseForwarding:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, verbose=-3)
-        c._is_elevated = True
         assert c.verbose == 0
         c.exists("strategy", "X")
         assert seen["cmd"].count("-v") == 0
@@ -1605,7 +1644,6 @@ class TestVerboseForwarding:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, verbose=2)
-        c._is_elevated = True
         results = c.batch_insert([BatchItem("strategy", "A", "input(close, 1);")])
         assert len(results) == 1 and results[0].success
         assert seen["cmd"] == [str(c.cli_path), "-v", "-v", "--json", "batch-insert", "--batch-stdin"]
@@ -1620,7 +1658,6 @@ class TestVerboseForwarding:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, verbose=2)
-        c._is_elevated = True
         results = c.batch_insert_dir("strategy", "C:/mydir")
         assert len(results) == 1 and results[0].success
         assert seen["cmd"] == [str(c.cli_path), "-v", "-v", "--json", "batch-insert-dir", "strategy", "C:/mydir"]
@@ -1643,8 +1680,8 @@ class TestVerboseForwarding:
 
     def test_build_serve_parameters_vas_guard_env_forwarding(self, monkeypatch) -> None:
         """TSDEV_WHSERVER_* env overrides are forwarded to the broker as
-        explicit --whserver-* flags (ShellExecuteExW runas does not inherit
-        the caller's environment block)."""
+        explicit --whserver-* flags (pinned on the spawn command line so
+        the launch-time values apply regardless of later env changes)."""
         for name in (
             "TSDEV_WHSERVER_FREE_MB", "TSDEV_WHSERVER_LARGEST_FREE_MB",
             "TSDEV_WHSERVER_ABORT_FREE_MB",
@@ -1690,8 +1727,7 @@ class TestVerboseForwarding:
 
     def test_build_serve_parameters_dispatch_timeout_env_forwarding(self, monkeypatch) -> None:
         """TSDEV_DISPATCH_TIMEOUT_SECS is forwarded to the broker as
-        --dispatch-timeout-secs (ShellExecuteExW runas does not inherit
-        the caller's environment block)."""
+        --dispatch-timeout-secs (pinned on the spawn command line)."""
         monkeypatch.delenv("TSDEV_DISPATCH_TIMEOUT_SECS", raising=False)
         # Unset -> byte-identical default command line.
         assert _build_serve_parameters(None, "C:/hs.pipe") == subprocess.list2cmdline(
@@ -1722,8 +1758,7 @@ class TestVerboseForwarding:
 
     def test_build_serve_parameters_traverse_strategy_env_forwarding(self, monkeypatch) -> None:
         """TSDEV_TRAVERSE_STRATEGY_DEPENDENTS is forwarded to the broker as
-        --traverse-strategy-dependents (ShellExecuteExW runas does not
-        inherit the caller's environment block)."""
+        --traverse-strategy-dependents (pinned on the spawn command line)."""
         monkeypatch.delenv("TSDEV_TRAVERSE_STRATEGY_DEPENDENTS", raising=False)
         # Unset -> no flag.
         assert _build_serve_parameters(None, "C:/hs.pipe") == subprocess.list2cmdline(
@@ -1747,9 +1782,8 @@ class TestVerboseForwarding:
 
     def test_build_serve_parameters_log_file_env_forwarding(self, monkeypatch) -> None:
         """TSDEV_LOG_FILE is forwarded to the broker as an explicit
-        --log-file flag (ShellExecuteExW runas does not inherit the
-        caller's environment block). Direct subprocess calls inherit the
-        env and need no forwarding."""
+        --log-file flag (pinned on the spawn command line). Direct
+        subprocess calls inherit the env and need no forwarding."""
         monkeypatch.delenv("TSDEV_LOG_FILE", raising=False)
         # Unset -> byte-identical default command line.
         assert _build_serve_parameters(None, "C:/hs.pipe") == subprocess.list2cmdline(
@@ -1774,30 +1808,21 @@ class TestVerboseForwarding:
         )
 
     def test_serve_broker_start_forwards_verbose(self, monkeypatch, tmp_path: Path) -> None:
-        """``_ServeBroker`` with verbose forwards ``-v`` flags in lpParameters."""
+        """``_ServeBroker`` with verbose forwards ``-v`` flags on the cmdline."""
         cli_exe = tmp_path / "tsdev_cli.exe"
         cli_exe.write_bytes(b"")
         broker = _ServeBroker(cli_exe, verbose=2)
         handshake_dir = tmp_path / "verbose handshake directory"
         handshake_dir.mkdir()
         handshake = handshake_dir / "verbose handshake.pipe"
-        pipe_name = r"\\.\pipe\tsdev_test_verbose"
-        fake_handle = 4245
         captured: dict[str, str] = {}
 
         def fake_mkstemp(*a, **k):
             fd = os.open(handshake, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake)
 
-        def fake_shell_execute(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            captured["parameters"] = info.lpParameters
-            info.hProcess = fake_handle
-            handshake.write_text(pipe_name, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, captured=captured, handshake=handshake)
         monkeypatch.setattr(broker, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7779)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
@@ -1815,28 +1840,19 @@ class TestVerboseForwarding:
         broker._process_handle = None
 
     def test_serve_broker_start_default_no_verbose(self, monkeypatch, tmp_path: Path) -> None:
-        """A default ``_ServeBroker`` emits no ``-v`` flags in lpParameters."""
+        """A default ``_ServeBroker`` emits no ``-v`` flags on the cmdline."""
         cli_exe = tmp_path / "tsdev_cli.exe"
         cli_exe.write_bytes(b"")
         broker = _ServeBroker(cli_exe)
         handshake = tmp_path / "default handshake.pipe"
-        pipe_name = r"\\.\pipe\tsdev_test_verbose_default"
-        fake_handle = 4246
         captured: dict[str, str] = {}
 
         def fake_mkstemp(*a, **k):
             fd = os.open(handshake, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake)
 
-        def fake_shell_execute(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            captured["parameters"] = info.lpParameters
-            info.hProcess = fake_handle
-            handshake.write_text(pipe_name, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, captured=captured, handshake=handshake)
         monkeypatch.setattr(broker, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7780)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
@@ -1854,7 +1870,6 @@ class TestVerboseForwarding:
     def test_ensure_broker_passes_client_verbose(self, fake_cli: Path, monkeypatch) -> None:
         """``_ensure_broker`` forwards the client's clamped verbose to the broker."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True, verbose=1)
-        c._is_elevated = False
         constructed: dict = {}
 
         class SpyBroker:
@@ -1875,7 +1890,6 @@ class TestVerboseForwarding:
         """Serve request dicts must NOT gain a ``verbose`` key (no per-request
         verbosity field exists in the serve protocol)."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True, verbose=2)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_success_json("insert", "strategy", "X"))
         c._broker = fake_broker
@@ -1945,7 +1959,6 @@ class TestRecycleWhserver:
         monkeypatch.delenv("TSDEV_RECYCLE_WHSERVER", raising=False)
         monkeypatch.delenv("TSDEV_NO_RECYCLE_WHSERVER", raising=False)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True, recycle_whserver=True)
-        c._is_elevated = False
         constructed: dict = {}
 
         class SpyBroker:
@@ -1962,20 +1975,18 @@ class TestRecycleWhserver:
         # Explicit opt-out and the None default forward verbatim too.
         c2 = TsDevClient(cli_path=str(fake_cli), use_serve=True,
                          recycle_whserver=False)
-        c2._is_elevated = False
         constructed.clear()
         monkeypatch.setattr("tsdev_automation.client._ServeBroker", SpyBroker)
         c2.exists("strategy", "X")
         assert constructed["recycle_whserver"] is False
         c3 = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c3._is_elevated = False
         constructed.clear()
         c3.exists("strategy", "X")
         assert constructed["recycle_whserver"] is None
 
     def test_serve_broker_start_forwards_recycle_flag(self, monkeypatch, tmp_path: Path) -> None:
         """``_ServeBroker(recycle_whserver=True/False)`` emits the matching
-        polarity flag in the ShellExecuteExW lpParameters (None emits
+        polarity flag on the spawn cmdline (None emits
         neither -- pinned by the forwarding test above)."""
         monkeypatch.delenv("TSDEV_RECYCLE_WHSERVER", raising=False)
         monkeypatch.delenv("TSDEV_NO_RECYCLE_WHSERVER", raising=False)
@@ -1983,23 +1994,14 @@ class TestRecycleWhserver:
         cli_exe.write_bytes(b"")
         broker = _ServeBroker(cli_exe, recycle_whserver=True)
         handshake = tmp_path / "recycle handshake.pipe"
-        pipe_name = r"\\.\pipe\tsdev_test_recycle"
-        fake_handle = 4251
         captured: dict[str, str] = {}
 
         def fake_mkstemp(*a, **k):
             fd = os.open(handshake, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake)
 
-        def fake_shell_execute(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            captured["parameters"] = info.lpParameters
-            info.hProcess = fake_handle
-            handshake.write_text(pipe_name, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, captured=captured, handshake=handshake)
         monkeypatch.setattr(broker, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7782)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
@@ -2013,32 +2015,23 @@ class TestRecycleWhserver:
         broker._pipe_handle = None
         broker._process_handle = None
 
-        # The explicit opt-out forwards --no-recycle-whserver (runas drops
-        # env, so the flag is the only way the negative arm reaches the
-        # broker).
+        # The explicit opt-out forwards --no-recycle-whserver (the flag pins
+        # the negative arm on the broker's command line).
         broker2 = _ServeBroker(cli_exe, recycle_whserver=False)
         handshake2 = tmp_path / "recycle optout.pipe"
-        pipe_name2 = r"\\.\pipe\tsdev_test_recycle_off"
 
         def fake_mkstemp2(*a, **k):
             fd = os.open(handshake2, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake2)
 
-        def fake_shell_execute2(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            captured["parameters2"] = info.lpParameters
-            info.hProcess = fake_handle
-            handshake2.write_text(pipe_name2, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp2)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute2)
+        _patch_serve_spawn(monkeypatch, captured=captured, handshake=handshake2)
         monkeypatch.setattr(broker2, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7783)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
 
         broker2.start()
-        assert captured["parameters2"] == subprocess.list2cmdline(
+        assert captured["parameters"] == subprocess.list2cmdline(
             ["serve", "--serve-pipe-file", str(handshake2), "--no-recycle-whserver"]
         )
 
@@ -2284,20 +2277,17 @@ class TestRecycleWhserver:
         monkeypatch.delenv("TSDEV_NO_RECYCLE_WHSERVER", raising=False)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True,
                         recycle_whserver=True)
-        c._is_elevated = False
         with pytest.warns(UserWarning, match="background library server"):
             broker = c._ensure_broker()
         assert broker is c._broker
         # The env OR-arm warns too (ctor None follows the env arm).
         c2 = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c2._is_elevated = False
         monkeypatch.setenv("TSDEV_RECYCLE_WHSERVER", "1")
         with pytest.warns(UserWarning, match="background library server"):
             c2._ensure_broker()
         # Default (ctor None, env unset) is SILENT -- the RescueOnly
         # default must not warn.
         c3 = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c3._is_elevated = False
         monkeypatch.delenv("TSDEV_RECYCLE_WHSERVER", raising=False)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -2308,7 +2298,6 @@ class TestRecycleWhserver:
         # opposite-polarity env var set (the opt-out beats it).
         c4 = TsDevClient(cli_path=str(fake_cli), use_serve=True,
                          recycle_whserver=False)
-        c4._is_elevated = False
         monkeypatch.setenv("TSDEV_RECYCLE_WHSERVER", "1")
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -2384,33 +2373,30 @@ class TestRecycleWhserver:
         assert not [w for w in caught if "background library server" in str(w.message)]
         client._recycle_whserver = None
 
-    def test_batch_direct_no_warning_before_elevation_error(
+    def test_batch_direct_warns_and_runs_when_not_elevated(
         self, fake_cli: Path, monkeypatch
     ) -> None:
-        """A non-elevated ``use_serve=False`` client raises
-        ElevationRequiredError inside ``_run_batch`` before any child
-        exists -- no recycle warning may precede it."""
+        """A non-elevated ``use_serve=False`` batch now runs (Plan A): the
+        recycle authorization warning fires before the same-user spawn."""
         monkeypatch.delenv("TSDEV_RECYCLE_WHSERVER", raising=False)
         monkeypatch.delenv("TSDEV_NO_WHSERVER_VAS_GUARD", raising=False)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False,
                         recycle_whserver=True)
-        c._is_elevated = False
+        arr = json.dumps([json.loads(_success_json("delete", "strategy", "A"))])
         monkeypatch.setattr(
-            subprocess, "run",
-            lambda *a, **k: (_ for _ in ()).throw(
-                AssertionError("subprocess must not be spawned")))
+            subprocess, "run", lambda *a, **k: _make_completed(arr))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            with pytest.raises(exc.ElevationRequiredError):
-                c.batch_delete([BatchItem("strategy", "A")])
-        assert not [w for w in caught if "background library server" in str(w.message)]
+            results = c.batch_delete([BatchItem("strategy", "A")])
+        assert len(results) == 1 and results[0].success
+        assert [w for w in caught if "background library server" in str(w.message)]
 
     def test_serve_batch_warns_env_set_after_broker_launch(
         self, tmp_path: Path, monkeypatch
     ) -> None:
         """F4: ``TSDEV_RECYCLE_WHSERVER`` set after the broker was
         launched without authorization is silently inert (the flag is
-        fixed on the launch command line; runas does not inherit env) --
+        fixed on the launch command line; env set after spawn is inert) --
         the serve batch path warns instead of running unrecycled
         unnoticed."""
         monkeypatch.delenv("TSDEV_RECYCLE_WHSERVER", raising=False)
@@ -2498,7 +2484,6 @@ class TestRecycleWhserver:
         # Kwarg-sourced authorization.
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True,
                         recycle_whserver=True)
-        c._is_elevated = False
         with pytest.raises(
             ValueError,
             match="TsDevClient\\(recycle_whserver=True\\).*TSDEV_NO_WHSERVER_VAS_GUARD",
@@ -2508,7 +2493,6 @@ class TestRecycleWhserver:
         # Env-sourced authorization names the env var.
         monkeypatch.setenv("TSDEV_RECYCLE_WHSERVER", "1")
         c2 = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c2._is_elevated = False
         with pytest.raises(
             ValueError,
             match="TSDEV_RECYCLE_WHSERVER env.*TSDEV_NO_WHSERVER_VAS_GUARD",
@@ -2527,33 +2511,25 @@ class TestRecycleWhserver:
         monkeypatch.setenv("TSDEV_NO_WHSERVER_VAS_GUARD", "1")
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True,
                         recycle_whserver=False)
-        c._is_elevated = False
         broker = c._ensure_broker()  # must not raise
         assert broker._recycle_explicit_optout is True
 
     def _started_broker(self, monkeypatch, tmp_path: Path,
                         recycle_kwarg: bool | None) -> _ServeBroker:
-        """Drive ``_ServeBroker.start()`` through the mocked runas spawn
+        """Drive ``_ServeBroker.start()`` through the mocked same-user spawn
         (same machinery as test_serve_broker_start_forwards_recycle_flag)
         and return the started broker."""
         cli_exe = tmp_path / "tsdev_cli.exe"
         cli_exe.write_bytes(b"")
         broker = _ServeBroker(cli_exe, recycle_whserver=recycle_kwarg)
         handshake = tmp_path / "hs.pipe"
-        pipe_name = r"\\.\pipe\tsdev_test_launch_auth"
 
         def fake_mkstemp(*a, **k):
             fd = os.open(handshake, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake)
 
-        def fake_shell_execute(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            info.hProcess = 4251
-            handshake.write_text(pipe_name, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, handle=4251, handshake=handshake)
         monkeypatch.setattr(broker, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7782)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
@@ -2589,20 +2565,13 @@ class TestRecycleWhserver:
         broker3 = _ServeBroker(tmp_path / "tsdev_cli.exe", recycle_whserver=None)
         broker3._recycle_authorized_at_launch = True  # stale injected value
         handshake = tmp_path / "hs3.pipe"
-        pipe_name = r"\\.\pipe\tsdev_test_launch_auth3"
 
         def fake_mkstemp(*a, **k):
             fd = os.open(handshake, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake)
 
-        def fake_shell_execute(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            info.hProcess = 4251
-            handshake.write_text(pipe_name, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, handle=4251, handshake=handshake)
         monkeypatch.setattr(broker3, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7782)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
@@ -2653,7 +2622,7 @@ class TestRecycleWhserver:
     ) -> None:
         """F5b: ``_batch_dir``'s warning gate mirrors ``_batch`` -- the
         client-side Sec. 6.3 brief fires when authorized AND a child will
-        actually be spawned (elevated or use_serve)."""
+        actually be spawned."""
         monkeypatch.delenv("TSDEV_RECYCLE_WHSERVER", raising=False)
         monkeypatch.delenv("TSDEV_NO_WHSERVER_VAS_GUARD", raising=False)
         monkeypatch.setattr(
@@ -3393,7 +3362,6 @@ class TestExceptionHierarchy:
             "ThreadFailure",
             "TsDevCrashError",
             "TsDevWatchdogAbortError",
-            "ElevationRequiredError",
         ]:
             cls = getattr(exc, name)
             assert issubclass(cls, TsDevError)
@@ -3552,8 +3520,8 @@ class TestPipeFramedJson:
 
 
 class TestServeBrokerStart:
-    """Unit tests for :class:`_ServeBroker.start` with mocked
-    ``ShellExecuteExW`` and pipe I/O (no real broker / UAC)."""
+    """Unit tests for :class:`_ServeBroker.start` with a mocked same-user
+    ``subprocess.Popen`` spawn and pipe I/O (no real broker)."""
 
     def test_start_polls_pipe_file_and_connects(self, monkeypatch, tmp_path: Path) -> None:
         """``start`` writes the pipe name to the temp file, polls it, then connects."""
@@ -3561,16 +3529,9 @@ class TestServeBrokerStart:
         cli_exe.write_bytes(b"")  # start() validates the CLI path exists first.
         broker = _ServeBroker(cli_exe)
 
-        # Fake ShellExecuteExW: populate hProcess with a fake handle.
+        # Fake the spawn: Popen succeeds, OpenProcess returns a fake handle.
         fake_handle = 4242
-
-        def fake_shell_execute(sei):
-            ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents.hProcess = fake_handle
-            return True
-
-        monkeypatch.setattr(
-            ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute
-        )
+        _patch_serve_spawn(monkeypatch, handle=fake_handle)
         # Fake WaitForSingleObject: report WAIT_TIMEOUT (process still running).
         monkeypatch.setattr(
             "tsdev_automation.client._kernel32.WaitForSingleObject",
@@ -3603,7 +3564,7 @@ class TestServeBrokerStart:
     def test_start_quotes_paths_and_cleans_handshake_file(
         self, monkeypatch, tmp_path: Path
     ) -> None:
-        """ShellExecuteExW receives correctly quoted path arguments."""
+        """The spawn cmdline carries correctly quoted path arguments."""
         cli_exe = tmp_path / "tsdev_cli.exe"
         cli_exe.write_bytes(b"")
         broker = _ServeBroker(cli_exe, ts_path=str(tmp_path / "Trade Station" / "Install"))
@@ -3612,23 +3573,14 @@ class TestServeBrokerStart:
         handshake = handshake_dir / "handshake path.pipe"
         unrelated = tmp_path / "unrelated.txt"
         unrelated.write_text("keep", encoding="utf-8")
-        pipe_name = r"\\.\pipe\tsdev_test_quoted"
-        fake_handle = 4243
         captured: dict[str, str] = {}
 
         def fake_mkstemp(*a, **k):
             fd = os.open(handshake, os.O_CREAT | os.O_RDWR)
             return fd, str(handshake)
 
-        def fake_shell_execute(sei):
-            info = ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents
-            captured["parameters"] = info.lpParameters
-            info.hProcess = fake_handle
-            handshake.write_text(pipe_name, encoding="utf-8")
-            return True
-
         monkeypatch.setattr("tsdev_automation.client.tempfile.mkstemp", fake_mkstemp)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, captured=captured, handshake=handshake)
         monkeypatch.setattr(broker, "_process_exited", lambda: False)
         monkeypatch.setattr(_pipe, "connect", lambda name, timeout_ms=5000: 7778)
         monkeypatch.setattr("tsdev_automation.client.atexit.register", lambda func: None)
@@ -3656,12 +3608,12 @@ class TestServeBrokerStart:
         broker._pipe_handle = None
         broker._process_handle = None
 
-    def test_start_raises_permission_error_on_uac_decline(self, monkeypatch, tmp_path: Path) -> None:
-        """ShellExecuteExW failure preserves the error and removes the handshake."""
+    def test_start_raises_on_spawn_failure(self, monkeypatch, tmp_path: Path) -> None:
+        """A Popen spawn failure preserves the error and removes the handshake."""
         cli_exe = tmp_path / "tsdev_cli.exe"
         cli_exe.write_bytes(b"")  # start() validates the CLI path exists first.
         broker = _ServeBroker(cli_exe)
-        handshake = tmp_path / "uac failure handshake.pipe"
+        handshake = tmp_path / "spawn failure handshake.pipe"
         handshake.write_text("placeholder", encoding="utf-8")
         fd = os.open(handshake, os.O_RDWR)
         real_close = os.close
@@ -3674,17 +3626,14 @@ class TestServeBrokerStart:
                 return None  # Leave the placeholder for the outer finally.
             return real_unlink(path)
 
-        monkeypatch.setattr(
-            ctypes.windll.shell32, "ShellExecuteExW", lambda sei: False
-        )
+        _patch_serve_spawn(monkeypatch, popen_exc=OSError(5, "Access is denied"))
         monkeypatch.setattr(
             "tsdev_automation.client.tempfile.mkstemp",
             lambda *a, **k: (fd, str(handshake)),
         )
         monkeypatch.setattr("tsdev_automation.client.os.close", lambda value: real_close(value))
         monkeypatch.setattr("tsdev_automation.client.os.unlink", fake_unlink)
-        monkeypatch.setattr("tsdev_automation.client._kernel32.GetLastError", lambda: 5)
-        with pytest.raises(PermissionError, match="err=5"):
+        with pytest.raises(OSError, match="Access is denied"):
             broker.start()
         assert unlink_calls == [str(handshake), str(handshake)]
         assert not handshake.exists()
@@ -3692,7 +3641,7 @@ class TestServeBrokerStart:
     def test_start_missing_process_handle_still_cleans_handshake(
         self, monkeypatch, tmp_path: Path
     ) -> None:
-        """A successful ShellExecuteExW call without hProcess still cleans up."""
+        """A successful spawn whose OpenProcess fails still cleans up."""
         cli_exe = tmp_path / "tsdev_cli.exe"
         cli_exe.write_bytes(b"")
         broker = _ServeBroker(cli_exe)
@@ -3715,9 +3664,9 @@ class TestServeBrokerStart:
         )
         monkeypatch.setattr("tsdev_automation.client.os.close", lambda value: real_close(value))
         monkeypatch.setattr("tsdev_automation.client.os.unlink", fake_unlink)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", lambda sei: True)
+        _patch_serve_spawn(monkeypatch, openprocess_ret=0)
 
-        with pytest.raises(PermissionError, match="no process handle"):
+        with pytest.raises(TsDevError, match="OpenProcess"):
             broker.start()
 
         assert unlink_calls == [str(handshake), str(handshake)]
@@ -3743,17 +3692,13 @@ class TestServeBrokerStart:
                 return None
             return real_unlink(path)
 
-        def fake_shell_execute(sei):
-            ctypes.cast(sei, ctypes.POINTER(_SHELLEXECUTEINFOW)).contents.hProcess = 4244
-            return True
-
         monkeypatch.setattr(
             "tsdev_automation.client.tempfile.mkstemp",
             lambda *a, **k: (fd, str(handshake)),
         )
         monkeypatch.setattr("tsdev_automation.client.os.close", lambda value: real_close(value))
         monkeypatch.setattr("tsdev_automation.client.os.unlink", fake_unlink)
-        monkeypatch.setattr(ctypes.windll.shell32, "ShellExecuteExW", fake_shell_execute)
+        _patch_serve_spawn(monkeypatch, handle=4244)
         monkeypatch.setattr(
             broker,
             "_process_exited",
@@ -3876,7 +3821,7 @@ class TestServeBrokerTermination:
 
 class TestServeBrokerWatchdogAbort:
     """A broker killed by the dispatch watchdog (exit 15) must NOT be
-    reconnected/retried -- a fresh elevated broker would retry the same
+    reconnected/retried -- a fresh broker would retry the same
     request into the same wedged WHServer."""
 
     def test_exit_15_raises_watchdog_abort_without_reconnect(
@@ -3940,12 +3885,9 @@ class TestServeRouting:
     """Unit tests for :class:`TsDevClient` serve-broker routing decisions."""
 
     def test_uses_subprocess_when_use_serve_false(self, fake_cli: Path, monkeypatch) -> None:
-        """When ``use_serve=False`` is passed explicitly (and elevated), the
-        subprocess.run path is used directly -- no broker."""
+        """When ``use_serve=False`` is passed explicitly, the subprocess.run
+        path is used directly -- no broker."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False)
-        # Force _is_elevated to True: use_serve=False means no broker, and when
-        # elevated the direct subprocess path works without the elevation guard.
-        c._is_elevated = True
         assert c._serve_active() is False
 
         called: dict = {}
@@ -3959,33 +3901,34 @@ class TestServeRouting:
         assert r.success
         assert c._broker is None, "no broker should be created when serve is inactive"
 
-    def test_uses_subprocess_when_elevated(self, fake_cli: Path, monkeypatch) -> None:
-        """When the session is already elevated, the subprocess.run path is used
-        even if ``use_serve=True`` (zero overhead, no extra UAC)."""
-        c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = True
-        assert c._serve_active() is False
-
-        called: dict = {}
-
-        def fake_run(cmd, **kw):
-            called["cmd"] = cmd
-            return _make_completed(_success_json("delete", "strategy", "X"))
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        r = c.delete("strategy", "X")
-        assert r.success
-        assert c._broker is None, "no broker should be created when elevated"
-
-    def test_routes_through_broker_when_not_elevated_and_use_serve(
+    def test_use_serve_true_uses_broker_even_when_elevated(
         self, fake_cli: Path, monkeypatch
     ) -> None:
-        """When not elevated AND ``use_serve=True``, ops go through the broker."""
+        """TS10: elevation no longer bypasses the broker -- ``use_serve=True``
+        always routes through the same-user broker."""
+        monkeypatch.setattr(
+            "tsdev_automation.client._detect_elevation", lambda: True
+        )
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
+        assert c._is_elevated is True
         assert c._serve_active() is True
 
-        # Inject a fake broker so no real UAC / pipe is touched.
+        fake_broker = MagicMock()
+        fake_broker.call.return_value = json.loads(_success_json("delete", "strategy", "X"))
+        c._broker = fake_broker
+
+        r = c.delete("strategy", "X")
+        assert r.success
+        assert fake_broker.call.call_args[0][0]["op"] == "delete"
+
+    def test_routes_through_broker_when_use_serve(
+        self, fake_cli: Path, monkeypatch
+    ) -> None:
+        """With ``use_serve=True``, ops go through the broker."""
+        c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
+        assert c._serve_active() is True
+
+        # Inject a fake broker so no real spawn / pipe is touched.
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_success_json("insert", "strategy", "X"))
         c._broker = fake_broker
@@ -4005,7 +3948,6 @@ class TestServeRouting:
     ) -> None:
         """``exists`` with ``case_insensitive=True`` forwards the flag to the broker."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(
             _exists_json("strategy", "X", True, prog_id=5, stored_name="x")
@@ -4023,7 +3965,6 @@ class TestServeRouting:
     ) -> None:
         """``exists`` without ``case_insensitive`` does NOT add the field."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_exists_json("strategy", "X", False))
         c._broker = fake_broker
@@ -4035,7 +3976,6 @@ class TestServeRouting:
     def test_broker_list_request_shape(self, fake_cli: Path) -> None:
         """``list`` routes through the broker as ``{"op": "list", "type": ...}``."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_list_json("strategy", ["Name1", "Name2"]))
         c._broker = fake_broker
@@ -4048,7 +3988,6 @@ class TestServeRouting:
     def test_broker_list_empty_names_success(self, fake_cli: Path) -> None:
         """A zero-item ``list`` broker response is a success (empty names)."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_list_json("indicator", []))
         c._broker = fake_broker
@@ -4062,7 +4001,6 @@ class TestServeRouting:
     def test_broker_list_failure_raises_typed_exception(self, fake_cli: Path) -> None:
         """A failed broker ``list`` response is surfaced via the typed exception path."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(
             _list_failure_json(None, "usage_error", "bad request", 1)
@@ -4077,7 +4015,6 @@ class TestServeRouting:
     ) -> None:
         """``get_source`` with ``output_file`` forwards it as ``output_path``."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_get_source_json("strategy", "X"))
         c._broker = fake_broker
@@ -4092,7 +4029,6 @@ class TestServeRouting:
     ) -> None:
         """``get_source`` without ``output_file`` does NOT add ``output_path``."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_get_source_json("strategy", "X"))
         c._broker = fake_broker
@@ -4104,7 +4040,6 @@ class TestServeRouting:
     def test_broker_delete_has_no_source(self, fake_cli: Path) -> None:
         """``delete`` through the broker omits the ``source`` field."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_success_json("delete", "strategy", "X"))
         c._broker = fake_broker
@@ -4117,7 +4052,6 @@ class TestServeRouting:
     def test_broker_lazy_started_on_first_op(self, fake_cli: Path, monkeypatch) -> None:
         """The broker is NOT created in ``__init__``; it is created on first op."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         assert c._broker is None
 
         # Patch _ServeBroker so start() is a no-op and call() returns a success.
@@ -4132,7 +4066,6 @@ class TestServeRouting:
     def test_broker_failure_raises_typed_exception(self, fake_cli: Path) -> None:
         """A failed broker response is surfaced via the typed exception path."""
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = False
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(
             _failure_json("insert", "strategy", "Dup", "already_exists", "exists", exit_code=5, existing_prog_id=7)
@@ -4145,11 +4078,10 @@ class TestServeRouting:
 
 
 def _serve_client(tmp_path: Path, broker=None) -> TsDevClient:
-    """A non-elevated serve-routed client with an (optional) injected broker."""
+    """A serve-routed client with an (optional) injected broker."""
     fake_cli = tmp_path / "fake_cli.exe"
     fake_cli.write_text("")
     c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-    c._is_elevated = False
     if broker is not None:
         c._broker = broker
     return c
@@ -4378,26 +4310,26 @@ class TestServeBatchRouting:
         fake_broker.call.assert_not_called()
 
     def test_batch_works_when_elevated_even_with_use_serve(self, monkeypatch, tmp_path):
-        """Elevated + use_serve=True -> subprocess.run path (no broker)."""
-        fake_cli = tmp_path / "fake_cli.exe"
-        fake_cli.write_text("")
-        c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
-        c._is_elevated = True
-        fake_run = MagicMock(return_value=_make_completed(
-            '[{"op":"insert","type":"strategy","name":"A","success":true,"exit_code":0,"prog_id":1}]'
-        ))
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        """use_serve=True routes the batch through the broker even in an
+        elevated session (TS10: no elevation bypass)."""
+        monkeypatch.setattr(
+            "tsdev_automation.client._detect_elevation", lambda: True
+        )
+        fake_broker = _serve_batch_broker([
+            {"op": "insert", "type": "strategy", "name": "A",
+             "success": True, "exit_code": 0, "prog_id": 1},
+        ])
+        c = _serve_client(tmp_path, fake_broker)
         results = c.batch_insert([BatchItem(type="strategy", name="A", source="// EL")])
         assert len(results) == 1
         assert results[0].success is True
-        fake_run.assert_called_once()
+        fake_broker.call.assert_called_once()
 
     def test_batch_works_when_use_serve_false(self, monkeypatch, tmp_path):
-        """use_serve=False + elevated -> subprocess.run path."""
+        """use_serve=False -> subprocess.run path (same-user)."""
         fake_cli = tmp_path / "fake_cli.exe"
         fake_cli.write_text("")
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False)
-        c._is_elevated = True
         fake_run = MagicMock(return_value=_make_completed(
             '[{"op":"delete","type":"strategy","name":"X","success":true,"exit_code":0}]'
         ))
@@ -7505,7 +7437,6 @@ class TestDirectBatchOnProgress:
         scenario = _CliScenario(op="delete", items=[], hang=True)
         procs = _install_fake_popen(monkeypatch, scenario)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, timeout=0.5)
-        c._is_elevated = True
         with pytest.raises(TimeoutError):
             c.batch_delete([BatchItem("strategy", "A")], on_progress=lambda p: None)
         proc = procs[0]
@@ -7592,45 +7523,41 @@ class TestDirectBatchOnProgress:
         scenario = _CliScenario(op="delete", items=[_CliItem("strategy", "A", res)])
         procs = _install_fake_popen(monkeypatch, scenario)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False, timeout=30)
-        c._is_elevated = True
         results = c.batch_delete([BatchItem("strategy", "A")], on_progress=lambda p: None)
         assert results[0].success is True
         assert results[0].ell_path == big
         _assert_proc_clean(procs[0])
 
-    def test_non_elevated_direct_raises_before_popen(self, fake_cli: Path, monkeypatch) -> None:
-        """The existing elevation preflight runs before any Popen launch:
-        ``use_serve=False`` + non-elevated -> ``ElevationRequiredError``."""
+    def test_non_elevated_direct_spawns_popen(self, fake_cli: Path, monkeypatch) -> None:
+        """Plan A: ``use_serve=False`` + non-elevated spawns the batch Popen
+        normally -- no elevation preflight exists anymore."""
         monkeypatch.setattr("tsdev_automation.client._detect_elevation", lambda: False)
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False)
         assert c._serve_active() is False
-        procs = _install_fake_popen(monkeypatch, _CliScenario(op="delete", items=[]))
-        with pytest.raises(exc.ElevationRequiredError):
-            c.batch_delete([BatchItem("strategy", "A")], on_progress=lambda p: None)
-        assert procs == [], "no Popen may be spawned before the elevation preflight"
-        with pytest.raises(exc.ElevationRequiredError):
-            c.batch_delete_dir("strategy", "C:/mydir", on_progress=lambda p: None)
-        assert procs == []
+        res = json.loads(_success_json("delete", "strategy", "A"))
+        procs = _install_fake_popen(
+            monkeypatch,
+            _CliScenario(op="delete", items=[_CliItem("strategy", "A", res)]),
+        )
+        results = c.batch_delete([BatchItem("strategy", "A")], on_progress=lambda p: None)
+        assert len(procs) == 1
+        assert len(results) == 1 and results[0].success
         assert c._broker is None
 
 
-class TestElevationGuard:
-    """Tests for the ``use_serve=False`` / non-elevated hard-error guard.
+class TestNonElevatedDirectPath:
+    """TS10 / Plan A: the ``use_serve=False`` direct path is elevation-free.
 
-    When ``use_serve=False`` and the Python session is NOT elevated, the
-    wrapper raises :class:`ElevationRequiredError` *before* attempting the
-    subprocess call. The default CLI build's ``requireAdministrator``
-    manifest is otherwise subject to normal Windows UAC/manifest handling;
-    a non-elevated direct launch that cannot be elevated may fail at process
-    creation with ``ERROR_ELEVATION_REQUIRED`` (Windows error 740). An
-    ``asInvoker`` build reaches the CLI's runtime guard instead and reports
-    exit 11 (``not_elevated``).
+    Direct ``tsdev_cli`` subprocess calls work from a non-elevated Python
+    session (the CLI is asInvoker; docs/TS10_PLAN_A_elevation_removal.md).
+    ``_is_elevated`` is retained only for the self-update path (owner
+    decision 2) and must NOT gate warehouse ops.
     """
 
-    def test_single_op_raises_when_not_elevated_and_use_serve_false(
+    def test_single_op_runs_when_not_elevated_and_use_serve_false(
         self, fake_cli: Path, monkeypatch
     ) -> None:
-        """A single-item op raises ElevationRequiredError before subprocess.run."""
+        """A single-item op reaches subprocess.run when not elevated."""
         # Mock _detect_elevation to report a non-elevated session.
         monkeypatch.setattr(
             "tsdev_automation.client._detect_elevation", lambda: False
@@ -7639,40 +7566,33 @@ class TestElevationGuard:
         assert c._is_elevated is False
         assert c._use_serve is False
 
-        # subprocess.run must never be called -- fail loudly if it is.
-        def _no_run(*a, **k):
-            raise AssertionError("subprocess.run must not be called when not elevated")
+        monkeypatch.setattr(
+            subprocess, "run",
+            lambda *a, **k: _make_completed(_success_json("insert", "strategy", "X")),
+        )
+        r = c.insert("strategy", "X", "x;")
+        assert r.success
 
-        monkeypatch.setattr(subprocess, "run", _no_run)
-
-        with pytest.raises(exc.ElevationRequiredError) as ei:
-            c.insert("strategy", "X", "x;")
-        # Actionable message and stable error code / exit code.
-        assert "use_serve=True" in str(ei.value)
-        assert ei.value.code == "elevation_required"
-        assert ei.value.exit_code == 12
-
-    def test_batch_op_raises_when_not_elevated_and_use_serve_false(
+    def test_batch_op_runs_when_not_elevated_and_use_serve_false(
         self, fake_cli: Path, monkeypatch
     ) -> None:
-        """A batch op also raises ElevationRequiredError before subprocess.run."""
+        """A batch op also runs directly when not elevated."""
         monkeypatch.setattr(
             "tsdev_automation.client._detect_elevation", lambda: False
         )
         c = TsDevClient(cli_path=str(fake_cli), use_serve=False)
 
-        def _no_run(*a, **k):
-            raise AssertionError("subprocess.run must not be called when not elevated")
+        arr = json.dumps([json.loads(_success_json("delete", "strategy", "A"))])
+        monkeypatch.setattr(
+            subprocess, "run", lambda *a, **k: _make_completed(arr)
+        )
+        results = c.batch_delete([BatchItem("strategy", "A")])
+        assert len(results) == 1 and results[0].success
 
-        monkeypatch.setattr(subprocess, "run", _no_run)
-
-        with pytest.raises(exc.ElevationRequiredError):
-            c.batch_delete([BatchItem("strategy", "A")])
-
-    def test_no_raise_when_elevated_and_use_serve_false(
+    def test_runs_when_elevated_and_use_serve_false(
         self, fake_cli: Path, monkeypatch
     ) -> None:
-        """When elevated, use_serve=False does NOT trip the guard (subprocess works)."""
+        """An elevated session uses the same direct path (no gate either way)."""
         monkeypatch.setattr(
             "tsdev_automation.client._detect_elevation", lambda: True
         )
@@ -7685,18 +7605,18 @@ class TestElevationGuard:
         r = c.delete("strategy", "X")
         assert r.success
 
-    def test_no_raise_when_use_serve_true_and_not_elevated(
+    def test_use_serve_true_routes_through_broker(
         self, fake_cli: Path, monkeypatch
     ) -> None:
-        """When use_serve=True (default) and not elevated, the broker path is
-        taken -- the elevation guard in _run_cli is never reached."""
+        """With use_serve=True (default), ops go through the same-user
+        broker regardless of the session's elevation level."""
         monkeypatch.setattr(
             "tsdev_automation.client._detect_elevation", lambda: False
         )
         c = TsDevClient(cli_path=str(fake_cli), use_serve=True)
         assert c._serve_active() is True
 
-        # Inject a fake broker so no real UAC / pipe is touched.
+        # Inject a fake broker so no real spawn / pipe is touched.
         fake_broker = MagicMock()
         fake_broker.call.return_value = json.loads(_success_json("insert", "strategy", "X"))
         c._broker = fake_broker
@@ -7724,7 +7644,7 @@ class TestDetectElevation:
         """The ``use_serve`` default is ``True`` (flipped in K.6b).
 
         Constructing a :class:`TsDevClient` without an explicit ``use_serve``
-        argument opts into serve-broker routing for non-elevated sessions.
+        argument opts into serve-broker routing (TS10: same-user broker).
         """
         c = TsDevClient(cli_path=str(fake_cli))
         assert c._use_serve is True
@@ -7732,7 +7652,7 @@ class TestDetectElevation:
     def test_token_query_constant_is_correct(self):
         # Regression guard: 0x0020 is TOKEN_ADJUST_PRIVILEGES, not TOKEN_QUERY.
         # A wrong value here makes _detect_elevation() always return False,
-        # which makes TsDevClient(use_serve=False) always raise ElevationRequiredError.
+        # which would force the update op down the runas path on every call.
         from tsdev_automation.client import _TOKEN_QUERY
         assert _TOKEN_QUERY == 0x0008
 
@@ -8518,9 +8438,6 @@ class TestE2E:
         markers), and a ``batch_insert_dir`` cancellation.  No broker is
         ever started (``client._broker is None`` throughout).
         """
-        if not _detect_elevation():
-            pytest.skip("direct batch-progress E2E requires an elevated session")
-
         import uuid
 
         # UUID-derived disposable function names: no fixed-name collisions.
@@ -9564,6 +9481,14 @@ def _update_failure_json(code: str, message: str, exit_code: int, **overrides) -
 class TestUpdate:
     """Unit tests for ``check_update``/``update`` (mocked subprocess and
     mocked runas launch; no real exe / UAC / network)."""
+
+    @pytest.fixture
+    def client(self, fake_cli: Path) -> TsDevClient:
+        # The "elevated path" tests below exercise _update_op's direct
+        # _run_cli branch; pin the retained update-path flag accordingly.
+        c = TsDevClient(cli_path=str(fake_cli), use_serve=False)
+        c._is_elevated = True
+        return c
 
     # -- elevated (direct subprocess) path ---------------------------------
 

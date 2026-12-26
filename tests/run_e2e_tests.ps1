@@ -51,7 +51,7 @@
     Runs all 34 tests and prints full CLI output for every test.
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File tests\run_e2e_tests.ps1 -TsPath "D:\TradeStation 9.5"
+    powershell -ExecutionPolicy Bypass -File tests\run_e2e_tests.ps1 -TsPath "D:\TradeStation 10.0"
     Runs all 34 tests using a non-default TradeStation install path.
 
 .NOTES
@@ -69,19 +69,14 @@
       8 = Compile error
       9 = Missing/inconsistent persistence artifact (artifact_missing), including
           missing .ell/.xml artifacts or a detected Fault A stale/inconsistent .ell
-      11 = Not elevated (not_elevated), when an asInvoker build reaches the
-           runtime elevation guard
+      11 = Reserved (was not_elevated; never emitted -- TS10 is
+           elevation-free, docs/TS10_PLAN_A_elevation_removal.md)
 
     Prerequisites:
       - The project must be built: cmake --build build --config Release
-      - TradeStation 9.5 must be installed (or --ts-path provided)
-      - The invoking PowerShell process must be an elevated administrator
-        process because this runner invokes the default requireAdministrator
-        tsdev_cli.exe directly. A non-elevated launch follows normal Windows
-        UAC/manifest handling and may fail at process creation with
-        ERROR_ELEVATION_REQUIRED (Windows error 740), before the CLI emits an
-        exit code. An asInvoker build reaches the runtime guard and returns
-        exit code 11 (not_elevated).
+      - TradeStation 10.0 must be installed (or --ts-path provided)
+      - No elevation required: the CLI is asInvoker (Plan A); the runner
+        works from a normal non-elevated shell.
       - No general TradeStation Desktop/TSDev running-state prerequisite
         applies; this suite does not use the Desktop UI
 #>
@@ -109,13 +104,13 @@ $artifactsDir = Join-Path $ProjectRoot "tmp\re_artifacts"
 $tmpDir = Join-Path $ProjectRoot "tmp\e2e_run_$runId"
 $reportPath = Join-Path $artifactsDir "e2e_all_types_$runId.md"
 
-# Warehouse Bin directory for orphan .ell checks. Match the CLI's selected
-# TradeStation root when -TsPath is supplied; otherwise retain the default.
-if ($TsPath) {
-    $binDir = Join-Path $TsPath "MyWork\Bin"
-} else {
-    $binDir = Join-Path "C:\Program Files (x86)\TradeStation 9.5" "MyWork\Bin"
-}
+# Warehouse Bin directory for orphan .ell checks. v10 moved the TSDev
+# library out of the install tree to the per-user Documents workarea:
+#   <Documents>\TradeStation 10.0\EasyLanguage\WorkArea\Bin
+# (same value orlib20's GetWorkareaPath export returns). -TsPath selects
+# the install root only; the workarea stays per-user Documents.
+$docsRoot = [Environment]::GetFolderPath('MyDocuments')
+$binDir = Join-Path $docsRoot "TradeStation 10.0\EasyLanguage\WorkArea\Bin"
 
 # Results collector: list of result objects.
 $Results = New-Object System.Collections.Generic.List[object]

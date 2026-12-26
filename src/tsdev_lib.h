@@ -279,13 +279,13 @@ public:
     // is the ONLY authority for name existence -- master records carry NO
     // stored name (record +0x17 is a DESCRIPTION/summary field), so record
     // text is never matched against the query. The lookup is the name-index
-    // path: FUN_101d05e0 (BST search wrapper, __thiscall:
+    // path: FUN_101d37d0 (BST search wrapper, __thiscall:
     //     ECX=warehouse, stack=(typeFilter, name, *outNode); RET 0xC) +
-    //     FUN_101c36d0 (verbatim name getter, __fastcall: ECX=node pointer,
+    //     FUN_101c8380 (verbatim name getter, __fastcall: ECX=node pointer,
     //     no stack args; RET -- returns char* from the warehouse node at
-    //     offset +0x1D). FUN_101d05e0 finds the BST node for the item name;
-    //     FUN_101c36d0 reads the verbatim stored name directly from that
-    //     node. (FUN_101a42d0 was the original candidate but was found to
+    //     offset +0x1D). FUN_101d37d0 finds the BST node for the item name;
+    //     FUN_101c8380 reads the verbatim stored name directly from that
+    //     node. (FUN_101aa720 was the original candidate but was found to
     //     return the ProgId -- not the verbatim name -- in non-server mode,
     //     so it cannot be used to get the verbatim name; it is retained as
     //     m_pFindItemGetName for reference only.) The stored name comes
@@ -358,7 +358,7 @@ public:
     // enumeration sees items created/modified/deleted in the same process.
     // If [warehouse+0x5E] (COM interface) is NULL, dispatches cmd 0x0F to
     // initialize it. Then sets [warehouse+0x12] = 0xC and dispatches
-    // cmd 0x4E via FUN_101cf5b0.
+    // cmd 0x4E via FUN_101d2630.
     // Defensive: skips silently on any failure. SEH-protected. Should be
     // called before enumerateRecords().
     void refreshCache();
@@ -380,7 +380,7 @@ public:
     // disk-cleanup failure occurred (TVS-L.12). The
     // flow (confirmed via Frida trace of live TSDev.exe):
     //   FindExistPos(name, whType) ->
-    //   FUN_101a8360 (delete orchestrator: __fastcall ECX=whType, EDX=progId)
+    //   FUN_101ae660 (delete orchestrator: __fastcall ECX=whType, EDX=progId)
     //     -- loads program, marks deleted, runs CELProgramWriter cleanup,
     //       sends command 0x4E (cache reset) and command 0x17 (save/commit) ->
     //   InitGlobalLookup -> DeleteFromTree(globalLookup, whType, progId, 3) ->
@@ -504,9 +504,9 @@ private:
     uintptr_t  m_errArrayPtrRva      = 0;        // data global, resolved by instruction extraction
     uintptr_t  m_errCountRva         = 0;        // data global, resolved by instruction extraction
     uintptr_t  m_errHinstRva         = 0;        // data global, resolved by instruction extraction
-    uintptr_t  m_threadCheckRvas[11] = {};       // RVAs of the 11 thread-check patch sites,
+    uintptr_t  m_threadCheckRvas[16] = {};       // RVAs of the 16 thread-check patch sites,
                                                  // cached BEFORE patching for restoration.
-    unsigned char m_threadCheckOriginalBytes[11] = {};  // original byte (0xCC) at each
+    unsigned char m_threadCheckOriginalBytes[16] = {};  // original byte (0xCC) at each
                                                        // thread-check site, saved BEFORE
                                                        // patching for restoration.
     bool       m_patchesApplied = false;         // true once at least one patch has
@@ -525,13 +525,16 @@ private:
     std::string m_lastSource;             // source saved by saveSource (for error line/col computation)
 
     // --- TS install path (TVS-B.7) ---
-    std::wstring m_tsRoot;       // normalized install root, e.g. C:\...\TradeStation 9.5
+    std::wstring m_tsRoot;       // normalized install root, e.g. C:\...\TradeStation 10.0
     std::wstring m_tsProgramDir; // <root>\Program (wide, for SetDllDirectoryW)
-    std::string  m_myWorkBin;    // <root>\MyWork\Bin (narrow, for .ell/.xml paths)
-    std::string  m_wrkPath;      // <root>\MyWork\MWRKArea.wrk (narrow, for debug logging)
+    std::string  m_myWorkBin;    // <workarea>\Bin (narrow, for .ell/.xml paths)
+    std::string  m_wrkPath;      // <workarea>\MWRKArea.wrk (narrow, for debug logging)
 
     // --- Resolved orlib20 exports (all __stdcall, decorated) ---
-    typedef BOOL (__stdcall *OrlibInit_t)(const char* workDirPath, int contextId);
+    // v10: _OrlibInit@12 -- (const wchar_t* workDirPath, int contextId,
+    // int mode); TSDev.exe v10 calls OrlibInit(NULL, 1, 0).
+    typedef BOOL (__stdcall *OrlibInit_t)(const wchar_t* workDirPath,
+                                          int contextId, int mode);
     typedef BOOL (__stdcall *OrlibExit_t)(void);
     typedef int  (__stdcall *FindExistPos_t)(const char* name, int warehouseType);
     typedef int  (__stdcall *CreateEntryEX_t)(int whType, int secondary,
@@ -552,8 +555,8 @@ private:
     // index=ProgId, outBuf). Returns 1 on success (record found and copied
     // to outBuf), 0 on failure (not found or warehouse unavailable).
     // The record is 0x10A bytes with the stored name at offset 0x17.
-    // Dispatches cmd 0x0D via FUN_101d15c0 (local mode) -- requires the
-    // FUN_101d15c0_thread_check_INT3 patch.
+    // Dispatches cmd 0x0D via FUN_101d2a50 (local mode) -- requires the
+    // FUN_101d2a50_thread_check_INT3 patch.
     typedef int (__stdcall *GetMasterRecByTypeFn)(int category, int subType,
                                                   int index, void* outBuf);
     // Historical M.4 diagnostics: GetDependencies (orlib20 ordinal 487,
@@ -570,11 +573,11 @@ private:
     // ordinal 397, RVA 0x1A9150), __stdcall, 1 arg, RET 0x4.
     typedef void (__stdcall *DeleteDependencyListFn)(void* list);
     // Workstream M slice M.4: linker-based reverse-dependency helpers.
-    // Ordinal_28 (RVA 0x1A03F0): __stdcall, 4 args (category, progId,
+    // Ordinal_28 (RVA 0x1A6340): __stdcall, 4 args (category, progId,
     // flag, outBuf). Returns 1 on success; writes a 0x10A-byte partial record.
-    // Ordinal_70 (RVA 0x15DF30): __stdcall, 2 args (rec, flag). Releases a
+    // Ordinal_70 (RVA 0x15E390): __stdcall, 2 args (rec, flag). Releases a
     // refcounted record returned by the linker.
-    // Ordinal_69 (RVA 0x1A3E00): __cdecl (RET C3, caller cleans up 12
+    // Ordinal_69 (RVA 0x1A9FB0): __cdecl (RET C3, caller cleans up 12
     // bytes), 3 args (category, progId, partialBuf). Links a module:
     // reads object code from the .ell file, resolves forward dependencies
     // (populating 0xFA3 dep-list entries), and caches the linked record
@@ -611,7 +614,7 @@ private:
 
     // --- Resolved internal functions (by RVA from orlib20 base) ---
     // RVAs are resolved at runtime via signature scan; see
-    // signatures/v9.50.01.3344.json for the per-target RVAs.
+    // signatures/v10.00.12.1507.json for the per-target RVAs.
     // StartCompilingProcess: __cdecl, no args
     typedef void (__cdecl *StartCompilingProcess_t)(void);
     // EndCompilingProcess: __fastcall, 1 arg
@@ -669,58 +672,58 @@ private:
     InitGlobalLookup_t      m_pInitGlobalLookup = nullptr;
     void*                   m_pDeleteFromTree   = nullptr;
     GetWarehouse_t          m_pGetWarehouse     = nullptr;
-    // FUN_101cf5b0 -- the generic command dispatcher (__thiscall:
+    // FUN_101d2630 -- the generic command dispatcher (__thiscall:
     // ECX=warehouse, stack=commandId). Already INT3-patched at offset 36.
     // Stored as void* and invoked via inline asm in a POD-only helper
     // (callCmdDispatcher) because MSVC has no direct __thiscall function-
     // pointer type. Used by refreshCache() to dispatch cmd 0x4E.
     void*                   m_pCmdDispatcher    = nullptr;
-    // FUN_101d0950 -- the cmd 0x0F dispatch helper (__thiscall:
+    // FUN_101d3a50 -- the cmd 0x0F dispatch helper (__thiscall:
     // ECX=warehouse, stack=typeArray, progId, &outParam). Already INT3-patched
-    // (FUN_101d0950_thread_check_INT3). Stored as void* and invoked via
+    // (FUN_101d3a50_thread_check_INT3). Stored as void* and invoked via
     // inline asm in callCmd0FDispatcher. Used by refreshCache() to set
     // [warehouse+0x5E] (COM interface) before dispatching cmd 0x4E.
     void*                   m_pCmd0FDispatcher   = nullptr;
-    // FUN_101d43a0 -- the type-array builder (__stdcall: 2 stack args --
+    // FUN_101d7fa0 -- the type-array builder (__stdcall: 2 stack args --
     // category, outArray). Stored as void* and invoked via inline asm in
     // callBuildTypeArray. Used by refreshCache() to build the type array
     // needed by the cmd 0x0F dispatch.
     void*                   m_pBuildTypeArray    = nullptr;
-    // FUN_1000dd30 -- the CELProgramWriter constructor (__fastcall:
+    // FUN_1000ff80 -- the CELProgramWriter constructor (__fastcall:
     // ECX=buffer). Stored as void* and invoked via inline asm in
     // callCelProgramWriterCtor. Used by refreshCache() to initialize the
-    // output buffer before calling FUN_101d0950 (cmd 0x0F dispatch).
+    // output buffer before calling FUN_101d3a50 (cmd 0x0F dispatch).
     void*                   m_pCelProgWriterCtor = nullptr;
-    // FUN_101cfce0 -- the cmd 0x0D dispatch helper (__thiscall:
+    // FUN_101d2990 -- the cmd 0x0D dispatch helper (__thiscall:
     // ECX=warehouse, stack=type, param). Already INT3-patched
-    // (FUN_101cfce0_thread_check_INT3). Stored as void* and invoked via
+    // (FUN_101d2990_thread_check_INT3). Stored as void* and invoked via
     // inline asm in callCmd0DDispatcher. Used by refreshCache() to obtain
     // the correct COM interface (from the server-side cache) at
     // [warehouse+0x5E], which cmd 0x08 (type select, used by
     // _LoadMasterRecsEX@16) reads to enumerate records. The cmd 0x0F
     // interface is stale after create/modify; cmd 0x0D gets a fresh one.
     void*                   m_pCmd0DDispatcher   = nullptr;
-    // FUN_101a42d0 -- find item by name + get verbatim stored name
+    // FUN_101aa720 -- find item by name + get verbatim stored name
     // (__fastcall: ECX=searchName, EDX=componentType, stack=warehouse,
     // outVerbatimName; RET 0x8). Stored as void* and invoked via inline asm
     // in callFindItemGetName. SUPERSEDED / DEAD CODE (retained for
     // reference only): was the original lookup candidate but was found to
     // return the ProgId (not the verbatim name) in non-server mode, so it
     // cannot be used to get the verbatim name. enumerateRecords()'s
-    // name-index lookup uses FUN_101d05e0 (m_pBstSearchWrapper) +
-    // FUN_101c36d0 (m_pVerbatimNameGetter) instead.
+    // name-index lookup uses FUN_101d37d0 (m_pBstSearchWrapper) +
+    // FUN_101c8380 (m_pVerbatimNameGetter) instead.
     void*                   m_pFindItemGetName   = nullptr;
-    // FUN_101d05e0 -- BST search wrapper (non-server mode)
+    // FUN_101d37d0 -- BST search wrapper (non-server mode)
     // (__thiscall: ECX=warehouse, stack=(typeFilter, name, *outNode);
     // RET 0xC). Stored as void* and invoked via inline asm in
     // callBstSearchWrapper. Used by enumerateRecords()'s name-index lookup
     // to find the BST node for a given item name.
     void*                   m_pBstSearchWrapper   = nullptr;
-    // FUN_101c36d0 -- verbatim name getter (__fastcall: ECX=node pointer,
+    // FUN_101c8380 -- verbatim name getter (__fastcall: ECX=node pointer,
     // no stack args; RET). Stored as void* and invoked via inline asm in
     // callVerbatimNameGetter. Used by enumerateRecords()'s name-index
     // lookup to get the verbatim stored name from the BST node found by
-    // FUN_101d05e0.
+    // FUN_101d37d0.
     void*                   m_pVerbatimNameGetter = nullptr;
 
     // --- Workstream M slice M.1: test-only compiler-ready hook ---

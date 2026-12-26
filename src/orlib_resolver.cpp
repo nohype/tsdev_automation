@@ -33,7 +33,7 @@
 
 // signatures.gen.h is the build-time-generated header (from committed JSON via
 // tools/sigcodegen.py). It defines SignatureDef / kSignatures[] (the
-// signatures/v9.50.01.3344.json catalog), the SignatureSetId enum, and the
+// signatures/v10.00.12.1507.json catalog), the SignatureSetId enum, and the
 // version manifest arrays. It includes orlib_resolver.h after defining the
 // enum so that OrlibVersionManifestEntry (which has a SignatureSetId member
 // by value) can use it. This replaces the old gitignored
@@ -252,7 +252,7 @@ uint32_t readLe32(const uint8_t* p) {
 /// wide string. Converts to narrow via wideToNarrow.
 ///
 /// \param path Wide path to the PE file (on-disk or temp file).
-/// \return Narrow FileVersion string (e.g. "9.50.01.3344").
+/// \return Narrow FileVersion string (e.g. "10.00.12.1507").
 /// \throws OrlibResolverError if any version-API call fails.
 std::string extractFileVersionFromPath(const wchar_t* path) {
     DWORD handle = 0;
@@ -677,7 +677,7 @@ EndCompilingProcessFn OrlibResolver::resolveEndCompilingProcess() {
 // Workstream M slice M.1: CELCompiler alloc/destroy resolution switched from
 // signature scan (raw ctor/dtor at RVA 0x165A00 / 0x165AC0) to ordinal-based
 // resolution (orlib20 ordinal exports 66 / 67). TSDev reaches the ctor/dtor
-// EXCLUSIVELY through the ordinal wrappers (FUN_10165f70 / FUN_10165fd0),
+// EXCLUSIVELY through the ordinal wrappers (FUN_10165840 / FUN_10165900),
 // never via a direct call to the raw ctor/dtor -- see docs/M1_HANDOFF.md
 // Sec. R-M.1.1 (the underlying raw Ghidra note is transient/unavailable).
 CELCompilerAllocFn OrlibResolver::resolveCELCompilerAlloc() {
@@ -691,7 +691,7 @@ CELCompilerDestroyFn OrlibResolver::resolveCELCompilerDestroy() {
 }
 
 // Workstream M slice M.3: 0x40A library-change notification sender resolved
-// by orlib20 ordinal 57 (FUN_101526f0). TSDev posts 0x40A via this ordinal
+// by orlib20 ordinal 57 (FUN_10151de0). TSDev posts 0x40A via this ordinal
 // after a successful verify (FUN_00453f70) and after a successful
 // category-gated delete (FUN_10159ae0). The wrapper is an ordinal-only
 // [NONAME] export, so it is resolved by ordinal, not by name. See
@@ -723,49 +723,49 @@ GetWarehouseFn OrlibResolver::resolveGetWarehouse() {
 
 void* OrlibResolver::resolveDeleteOrchestrator() {
     const OrlibSignatureDef& sig =
-        findSignature("FUN_101a8360_delete_orchestrator");
+        findSignature("FUN_101ae660_delete_orchestrator");
     uintptr_t rva =
-        resolveBySignature("FUN_101a8360_delete_orchestrator", sig);
+        resolveBySignature("FUN_101ae660_delete_orchestrator", sig);
     return reinterpret_cast<void*>(baseAddress() + rva);
 }
 
 void* OrlibResolver::resolveBuildTypeArray() {
     const OrlibSignatureDef& sig =
-        findSignature("FUN_101d43a0_build_type_array");
+        findSignature("FUN_101d7fa0_build_type_array");
     uintptr_t rva =
-        resolveBySignature("FUN_101d43a0_build_type_array", sig);
+        resolveBySignature("FUN_101d7fa0_build_type_array", sig);
     return reinterpret_cast<void*>(baseAddress() + rva);
 }
 
 void* OrlibResolver::resolveCelProgramWriterCtor() {
     const OrlibSignatureDef& sig =
-        findSignature("FUN_1000dd30_celprogwriter_ctor");
+        findSignature("FUN_1000ff80_celprogwriter_ctor");
     uintptr_t rva =
-        resolveBySignature("FUN_1000dd30_celprogwriter_ctor", sig);
+        resolveBySignature("FUN_1000ff80_celprogwriter_ctor", sig);
     return reinterpret_cast<void*>(baseAddress() + rva);
 }
 
 void* OrlibResolver::resolveFindItemGetName() {
     const OrlibSignatureDef& sig =
-        findSignature("FUN_101a42d0_find_item_get_name");
+        findSignature("FUN_101aa720_find_item_get_name");
     uintptr_t rva =
-        resolveBySignature("FUN_101a42d0_find_item_get_name", sig);
+        resolveBySignature("FUN_101aa720_find_item_get_name", sig);
     return reinterpret_cast<void*>(baseAddress() + rva);
 }
 
 void* OrlibResolver::resolveBstSearchWrapper() {
     const OrlibSignatureDef& sig =
-        findSignature("FUN_101d05e0_bst_search_wrapper");
+        findSignature("FUN_101d37d0_bst_search_wrapper");
     uintptr_t rva =
-        resolveBySignature("FUN_101d05e0_bst_search_wrapper", sig);
+        resolveBySignature("FUN_101d37d0_bst_search_wrapper", sig);
     return reinterpret_cast<void*>(baseAddress() + rva);
 }
 
 void* OrlibResolver::resolveVerbatimNameGetter() {
     const OrlibSignatureDef& sig =
-        findSignature("FUN_101c36d0_verbatim_name_getter");
+        findSignature("FUN_101c8380_verbatim_name_getter");
     uintptr_t rva =
-        resolveBySignature("FUN_101c36d0_verbatim_name_getter", sig);
+        resolveBySignature("FUN_101c8380_verbatim_name_getter", sig);
     return reinterpret_cast<void*>(baseAddress() + rva);
 }
 
@@ -774,7 +774,7 @@ void* OrlibResolver::resolveVerbatimNameGetter() {
 // ===========================================================================
 
 OrlibInitFn OrlibResolver::resolveOrlibInit() {
-    return reinterpret_cast<OrlibInitFn>(resolveExport("_OrlibInit@8"));
+    return reinterpret_cast<OrlibInitFn>(resolveExport("_OrlibInit@12"));
 }
 
 OrlibExitFn OrlibResolver::resolveOrlibExit() {
@@ -993,15 +993,15 @@ bool OrlibResolver::applyPatch(const std::string& name) {
 // ===========================================================================
 
 PatchSiteDescriptor OrlibResolver::resolveThreadCheck1() {
-    return resolvePatchSite("FUN_101d0950_thread_check_INT3");
+    return resolvePatchSite("FUN_101d3a50_thread_check_INT3");
 }
 
 PatchSiteDescriptor OrlibResolver::resolveThreadCheck2() {
-    return resolvePatchSite("FUN_101cf5b0_thread_check_INT3");
+    return resolvePatchSite("FUN_101d2630_thread_check_INT3");
 }
 
 PatchSiteDescriptor OrlibResolver::resolveThreadCheck3() {
-    return resolvePatchSite("FUN_101d1fa0_thread_check_INT3");
+    return resolvePatchSite("FUN_101d4ed0_thread_check_INT3");
 }
 
 // ===========================================================================
@@ -1029,10 +1029,10 @@ PatchSiteDescriptor OrlibResolver::resolveThreadCheck3() {
 //
 //   The third global (HINSTANCE for string table) is
 //   referenced by _CreateEntryEX@24 (resolved export) at
-//   instruction offset 0x6C: MOV ECX,[imm32] (opcode 8B 0D), imm32 at
-//   function-offset 0x6E. Resolved by export name (not
+//   instruction offset 0x85 (v10): MOV ECX,[imm32] (opcode 8B 0D), imm32 at
+//   function-offset 0x87. Resolved by export name (not
 //   signature) -- see resolveErrorHinstRva below. The data-global RVAs
-//   are recorded in signatures/v9.50.01.3344.json. The original
+//   are recorded in signatures/v10.00.12.1507.json. The original
 //   b4_5_hinst_xref.md evidence was transient/unavailable.
 // ---------------------------------------------------------------------------
 
@@ -1114,13 +1114,16 @@ uintptr_t OrlibResolver::resolveErrorCountRva() {
 
 uintptr_t OrlibResolver::resolveErrorHinstRva() {
     // Resolve _CreateEntryEX@24 (export) by name, then extract the data
-    // reference at offset 0x6C.
+    // reference at offset 0x85.
     FARPROC proc = resolveExport("_CreateEntryEX@24");
     uintptr_t funcRva = reinterpret_cast<uintptr_t>(proc) - m_base;
 
-    // Instruction at funcRva + 0x6C: MOV ECX,[imm32] -> opcode 8B 0D (2 bytes),
-    // followed by the 4-byte absolute address operand at funcRva + 0x6E.
-    const uint32_t kOpcodeOffset = 0x6C;
+    // Instruction at funcRva + 0x85: MOV ECX,[imm32] -> opcode 8B 0D (2 bytes),
+    // followed by the 4-byte absolute address operand at funcRva + 0x87.
+    // (v10 layout: the 8B 0D referencing errorHinst moved from +0x6C to +0x85;
+    // verified: 8B 0D 14 42 24 10 -> DAT_10244214, next insn pushes string
+    // resID 0x7536 then calls the LoadString-style helper FUN_10154540.)
+    const uint32_t kOpcodeOffset = 0x85;
     const size_t   kReadLen      = 6;  // 2 opcode + 4 imm32
 
     const uint8_t* instr = rvaToPtr(m_testMode, m_image, m_imageSize, m_base,

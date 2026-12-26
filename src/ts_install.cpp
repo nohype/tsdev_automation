@@ -2,13 +2,15 @@
 //
 // TradeStation install-root resolution, extracted VERBATIM from the former
 // anonymous-namespace block in src/tsdev_lib.cpp (TVS-B.7). Semantics and
-// precedence are unchanged: --ts-path override -> registry (Installing ->
-// Versions\9.05.00) -> conventional default; validation requires
+// precedence: --ts-path override -> registry (Installing ->
+// Versions\10.00.00) -> conventional default; validation requires
 // <root>\Program\orlib20.dll.
 //
 // Pure Win32 (kernel32 + advapi32) -- no orlib20, no warehouse.
 
 #include "ts_install.h"
+
+#include <shlobj.h>     // SHGetKnownFolderPath / FOLDERID_Documents
 
 #include "tsdev_lib.h"  // tsdev_log_message / TsDevLogLevel
 
@@ -56,10 +58,10 @@ std::wstring readRegistryRootDir(HKEY hive, const wchar_t* subkey,
 }
 
 // Construct the conventional default TS install root from the
-// %ProgramFiles(x86)% environment variable + "\TradeStation 9.5". If the
+// %ProgramFiles(x86)% environment variable + "\TradeStation 10.0". If the
 // env var is not set (very unlikely on modern Windows), falls back to
 // "C:\Program Files (x86)" (a Windows convention, not a TS-specific
-// hardcoding -- contains no "TradeStation 9.5" string).
+// hardcoding -- contains no "TradeStation 10.0" string).
 std::wstring getConventionalDefaultRoot() {
     wchar_t pfBuf[MAX_PATH] = {0};
     DWORD pfLen = GetEnvironmentVariableW(L"ProgramFiles(x86)", pfBuf, MAX_PATH);
@@ -74,7 +76,7 @@ std::wstring getConventionalDefaultRoot() {
         pfBase[pfBase.size() - 2] != L':') {
         pfBase.pop_back();
     }
-    return pfBase + L"\\TradeStation 9.5";
+    return pfBase + L"\\TradeStation 10.0";
 }
 
 // Validates that <root>\Program\orlib20.dll exists. Returns true if found.
@@ -110,15 +112,15 @@ std::wstring resolveTsInstallRoot(const wchar_t* overridePath) {
         return root;
     }
 
-    // (3) Fallback registry key: ...\TradeStation\Versions\9.05.00\RootDirectory
+    // (3) Fallback registry key: ...\TradeStation\Versions\10.00.00\RootDirectory
     root = readRegistryRootDir(
         HKEY_LOCAL_MACHINE,
-        L"SOFTWARE\\TradeStation Technologies\\TradeStation\\Versions\\9.05.00",
+        L"SOFTWARE\\TradeStation Technologies\\TradeStation\\Versions\\10.00.00",
         L"RootDirectory");
     if (!root.empty()) {
         root = normalizeTrailingBackslash(root);
         tsdev_log_message(TsDevLogLevel::Info,
-                     "tsdev: TS install path resolved via registry (Versions\\9.05.00): %ls\n",
+                     "tsdev: TS install path resolved via registry (Versions\\10.00.00): %ls\n",
                      root.c_str());
         return root;
     }
@@ -136,6 +138,26 @@ std::wstring resolveTsProgramDir(const wchar_t* overridePath) {
 }
 
 std::wstring resolveTsCacheDir(const wchar_t* overridePath) {
+    // v10 moved the TSDev cache out of the install tree: the real cache is
+    // <Documents>\TradeStation 10.0\CAL\Cache (<root>\Program\Cache does not
+    // exist on v10; docs/evidence/ts10/install_and_paths.md). A --ts-path
+    // sandbox override keeps the old <override>\Program\Cache convention so
+    // test fixtures can stage a fake cache under the sandbox root.
+    if (overridePath != nullptr && overridePath[0] != L'\0') {
+        return resolveTsProgramDir(overridePath) + L"\\Cache";
+    }
+    PWSTR docs = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr,
+                                     &docs))) {
+        std::wstring cache = std::wstring(docs) +
+            L"\\TradeStation 10.0\\CAL\\Cache";
+        CoTaskMemFree(docs);
+        tsdev_log_message(TsDevLogLevel::Info,
+                     "tsdev: TS cache dir resolved via Documents\\TradeStation "
+                     "10.0\\CAL: %ls\n",
+                     cache.c_str());
+        return cache;
+    }
     return resolveTsProgramDir(overridePath) + L"\\Cache";
 }
 

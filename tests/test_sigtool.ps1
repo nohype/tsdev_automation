@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     This script exercises every sigtool subcommand against the baseline
-    orlib20_baseline.dll and the committed v9.50.01.3344 signature set.
+    orlib20_baseline.dll and the committed v10.00.12.1507 signature set.
 
     sigtool.exe is built by the CMake sigtool target and is checked before the
     cases run. A successful run exits 0; failed cases exit 1. When the
@@ -34,14 +34,14 @@ $sigtool = "$PSScriptRoot\..\build\Release\sigtool.exe"
 # Baseline DLL used for all tests.
 $dll = "$PSScriptRoot\fixtures\orlib20_baseline.dll"
 
-# Committed signature set for v9.50.01.3344 (22 signatures, 11 patch_site).
-# Workstream M slice M.1: removed CELCompiler_ctor and CELCompiler_dtor
-# signature entries (raw ctor/dtor no longer called directly; replaced by
-# ordinal-66/67 export resolution). Count went from 24 to 22.
-$sigJson = "$PSScriptRoot\..\signatures\v9.50.01.3344.json"
+# Committed signature set for v10.00.12.1507 (27 signatures, 16 patch_site).
+# TS10 port: 11 call_target + 16 patch_site entries (the v9.5 set's 11
+# patch sites remapped, plus 5 v10-required dispatch helpers: FUN_101d2a50,
+# FUN_101d34a0, FUN_101d3820, FUN_101d33b0, FUN_101d3c00).
+$sigJson = "$PSScriptRoot\..\signatures\v10.00.12.1507.json"
 
 # Total number of signatures in the committed set (used for summary checks).
-$expectedSignatureCount = 22
+$expectedSignatureCount = 27
 
 # ---------------------------------------------------------------------------
 # Robustness settings
@@ -112,7 +112,7 @@ if ($baselineDllAvailable -and -not (Test-Path $sigJson)) {
 
 .PARAMETER ExtraCheck
     Optional script block returning $true/$false for an additional stdout
-    content assertion (e.g. "contains '9.50.01.3344'"). Evaluated only when
+    content assertion (e.g. "contains '10.00.12.1507'"). Evaluated only when
     the exit code already matches.
 
 .PARAMETER Skip
@@ -176,7 +176,7 @@ $script:skipCount = 0
 # ===========================================================================
 # Test 1: verify (default signatures)
 #   sigtool should detect the DLL version, load the committed signature set,
-#   and report all 22 signatures as PASS. Exit 0.
+#   and report all 27 signatures as PASS. Exit 0.
 # ===========================================================================
 Run-Test -Name "verify (default signatures)" `
     -ExpectedExit 0 `
@@ -186,7 +186,7 @@ Run-Test -Name "verify (default signatures)" `
         $script:code = $LASTEXITCODE
     } `
     -ExtraCheck {
-        # Accept either a "22/22"-style summary or 22 individual PASS lines.
+        # Accept either a "27/27"-style summary or 27 individual PASS lines.
         ($script:out -match "$expectedSignatureCount\s*/\s*$expectedSignatureCount") -or
         (($script:out -split "`r?`n" | Select-String -Pattern 'PASS' -CaseSensitive).Count -ge $expectedSignatureCount)
     }
@@ -210,7 +210,7 @@ Run-Test -Name "verify --verbose" `
 
 # ===========================================================================
 # Test 3: verify-patch
-#   Validates original bytes at every patch_site signature. All 11 patch sites
+#   Validates original bytes at every patch_site signature. All 16 patch sites
 #   should match the baseline DLL. Exit 0.
 # ===========================================================================
 Run-Test -Name "verify-patch" `
@@ -223,7 +223,7 @@ Run-Test -Name "verify-patch" `
 
 # ===========================================================================
 # Test 4: info
-#   Prints DLL metadata. The FileVersion string "9.50.01.3344" must appear.
+#   Prints DLL metadata. The FileVersion string "10.00.12.1507" must appear.
 #   Exit 0.
 # ===========================================================================
 Run-Test -Name "info" `
@@ -234,7 +234,7 @@ Run-Test -Name "info" `
         $script:code = $LASTEXITCODE
     } `
     -ExtraCheck {
-        $script:out -match '9\.50\.01\.3344'
+        $script:out -match '10\.00\.12\.1507'
     }
 
 # ===========================================================================
@@ -282,7 +282,7 @@ Run-Test -Name "manifest (known version)" `
 # ===========================================================================
 # Test 8: verify with explicit --signatures JSON
 #   Pointing sigtool at the same JSON it would auto-detect should still
-#   produce 22/22 PASS. Exit 0.
+#   produce 27/27 PASS. Exit 0.
 # ===========================================================================
 Run-Test -Name "verify --signatures JSON" `
     -ExpectedExit 0 `

@@ -1,42 +1,39 @@
 # Working memory
 
-## Current state (2026-12-26) -- TS10 compatibility planning branch
+## Current state -- TS10 port landed, pre-merge
 
-- Branch `ts10-compat` from `main` at v0.1.8. Deliverables drafted:
-  `docs/TS10_PLAN_A_elevation_removal.md` and `docs/TS10_PLAN_B_compat.md`,
-  evidence under `docs/evidence/ts10/` (probe scripts in `probes/`).
-- TS10 facts verified: all binaries 10.00.12.1507 x86/PE32, run asInvoker/
-  Medium IL. Install root via same `Installing\RootDirectory` registry key;
-  `Versions\10.00.00` replaces `9.05.00`. WorkArea =
-  `C:\Users\freek\Documents\TradeStation 10.0\EasyLanguage\WorkArea`,
-  returned by orlib20's `GetWorkareaPath` export (works bare, no OrlibInit).
-- COM path verified live end-to-end (licensed factory + WHouseEx +
-  enumeration) via x86 C# probe -- no changes needed beyond the DirName
-  arg = WorkArea path.
-- orlib20 breaking changes: `_OrlibInit@8` -> `_OrlibInit@12` (TSDev calls
-  `OrlibInit(NULL,1,0)`, call site 0x4A147F verified); `_CloseWarehouseForCurrentThreadAndPath@4`
-  removed (replacement candidates WHouseFlushCache ord712 /
-  _WHouseReleaseAllStorages@0 ord713).
-- v10 census constants derived: image 345168/0x6AFB7211/0x5A141;
-  kWhLockVa=0x00443A58, kWhActivityVa=0x00443A88.
-- v9.5 sigset on v10: 12 PASS / 10 FAIL; targets exist (codegen drift);
-  new `signatures/v10.00.12.1507.json` needed.
-- Support DLL `tschartxelobjmdl.dll` gone (renamed chartingelobjmod.dll).
-- `<root>\Program\Cache` ABSENT on v10; VERIFIED cache now at
-  `Documents\TradeStation 10.0\CAL\Cache` (same .dat set +
-  CAL_cache.clod). The `%LOCALAPPDATA%\TradeStation Technologies\...`
-  tree is unrelated (SIM*/WebView2). Cache-backup feature survives as
-  plain file-copy; VSS + BACKUP_SEMANTICS paths deleted (need admin).
-- Probe indicator TS10DEVPROBE_20261226 deleted via TSDev UI; v10 Remove
-  leaves orphaned `elmodule_2_24.ell/.xml` on disk (observed v10
-  semantics -- tool deletes files itself anyway).
-- Ghidra project `tsdev` now contains TS10 imports as `orlib20.dll.0` and
-  `WHServer.exe.0` (the `.0` suffixes = the v10 binaries; the unsuffixed
-  ones are the v9.5 imports). MCP connected on http://127.0.0.1:8089.
-- Both plans APPROVED after 5 adversarial review rounds, then updated
-  per user sign-off decisions: (1) update-runas is KEPT -- runtime UAC
-  on update only, never a startup requirement; (2) branch is
-  TS10-EXCLUSIVE -- no v9.5 dual support, fallbacks, or fixtures.
+- Branch `ts10-compat` = TS10-EXCLUSIVE (no v9.5 support anywhere).
+  Implemented per `docs/TS10_PLAN_A_elevation_removal.md` +
+  `docs/TS10_PLAN_B_compat.md`; evidence under `docs/evidence/ts10/`.
+- LANDED + live-verified unelevated on the real v10 warehouse:
+  - `signatures/v10.00.12.1507.json`: 27 sigs (11 mirrors + 5 newly-required
+    dispatch helpers), sigtool verify 27/27.
+  - `exists` (both modes), `list`, `insert`+compile, `modify`, `delete`
+    all pass direct unelevated CLI; serve broker works via same-user
+    `subprocess.Popen` (no UAC). Zero crash dialogs observed.
+  - Plan A: `isElevated()`/exit-11 guard deleted, manifest now asInvoker,
+    `ElevationRequiredError` removed; `update` keeps runtime runas only.
+  - VSS + FILE_FLAG_BACKUP_SEMANTICS removed; cache backup = plain
+    file-copy. Cache dir resolves to `Documents\TradeStation 10.0\CAL\Cache`
+    (`--ts-path` sandboxes still use `<root>\Program\Cache`).
+  - v9.5 sigset/manifest entry/baseline fixture deleted; baseline fixture
+    is now a v10 orlib20 copy.
+- Not yet live-gated: `get-source`, batch ops, all supported types beyond
+  Indicator; serve E2E suite (`tests/run_serve_e2e.ps1`); WHServer
+  census/recycle constants pre-computed in Plan B Sec. 5-6 but
+  unexercised live.
+- v10 workarea resolution: `GetWorkareaPath` export (works bare) with
+  `FOLDERID_Documents\TradeStation 10.0\EasyLanguage\WorkArea` fallback.
+  WARNING: decoy `MyWork` dir at %LOCALAPPDATA%\...\10.0\MyWork is
+  unrelated -- never resolve it.
+- orlib20 v10 changes landed: `_OrlibInit@12` (NULL,1,0);
+  `closeWarehouse()` is a no-op-true (export removed in v10).
+- Ghidra project `tsdev`: v10 = `orlib20.dll.0` / `WHServer.exe.0`
+  (`.0` suffix); unsuffixed = v9.5. MCP on http://127.0.0.1:8089.
+- Unverified comment debt: a few stale v9.5 FUN names remain in source
+  comments (`FUN_10159ae0`, `FUN_10159dd0`, `FUN_101e8620`,
+  `FUN_101a0f90`, `FUN_101c50b0`, partial `FUN_101a8360`/`FUN_101ae660`)
+  -- deferred; they are comments only, not call sites.
 
 ## Operational facts retained
 

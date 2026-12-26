@@ -13,10 +13,8 @@
 // Exit code: 0 only if ALL checks pass; distinct nonzero codes per failure.
 
 #include "../src/cache_backup.h"
-#include "../src/vss_snapshot.h"
 
 #include <windows.h>
-#include <wbemidl.h>
 
 #include <cstdio>
 #include <cstdint>
@@ -57,67 +55,6 @@ std::wstring w(const fs::path& p) { return p.wstring(); }
 int progressCalls = 0;
 void countProgress(uint64_t, uint64_t, const std::wstring&) {
     ++progressCalls;
-}
-
-// Count live Win32_ShadowCopy instances via WMI (same mechanism the engine
-// falls back to on Win32). Returns the count, or -1 when WMI is genuinely
-// unavailable so callers can skip leak checks gracefully.
-int wmiShadowCount() {
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool weInit = (hr == S_OK);
-    if (FAILED(hr) && hr != S_FALSE && hr != RPC_E_CHANGED_MODE) return -1;
-    hr = CoInitializeSecurity(nullptr, -1, nullptr, nullptr,
-                              RPC_C_AUTHN_LEVEL_DEFAULT,
-                              RPC_C_IMP_LEVEL_IMPERSONATE, nullptr,
-                              EOAC_NONE, nullptr);
-    if (FAILED(hr) && hr != RPC_E_TOO_LATE) {
-        if (weInit) CoUninitialize();
-        return -1;
-    }
-    int count = -1;
-    IWbemLocator* loc = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WbemLocator, nullptr,
-                                   CLSCTX_INPROC_SERVER, IID_IWbemLocator,
-                                   reinterpret_cast<void**>(&loc)))) {
-        IWbemServices* svc = nullptr;
-        BSTR ns = SysAllocString(L"ROOT\\CIMV2");
-        hr = loc->ConnectServer(ns, nullptr, nullptr, nullptr, 0, nullptr,
-                                nullptr, &svc);
-        SysFreeString(ns);
-        loc->Release();
-        if (SUCCEEDED(hr) &&
-            SUCCEEDED(CoSetProxyBlanket(svc, RPC_C_AUTHN_WINNT,
-                                        RPC_C_AUTHZ_NONE, nullptr,
-                                        RPC_C_AUTHN_LEVEL_CALL,
-                                        RPC_C_IMP_LEVEL_IMPERSONATE,
-                                        nullptr, EOAC_NONE))) {
-            BSTR lang = SysAllocString(L"WQL");
-            BSTR q = SysAllocString(L"SELECT ID FROM Win32_ShadowCopy");
-            IEnumWbemClassObject* en = nullptr;
-            hr = svc->ExecQuery(lang, q,
-                                WBEM_FLAG_FORWARD_ONLY |
-                                    WBEM_FLAG_RETURN_IMMEDIATELY,
-                                nullptr, &en);
-            SysFreeString(lang);
-            SysFreeString(q);
-            if (SUCCEEDED(hr) && en) {
-                count = 0;
-                for (;;) {
-                    IWbemClassObject* row = nullptr;
-                    ULONG got = 0;
-                    hr = en->Next(WBEM_INFINITE, 1, &row, &got);
-                    if (FAILED(hr)) { count = -1; break; }
-                    if (got == 0) break;
-                    row->Release();
-                    ++count;
-                }
-                en->Release();
-            }
-            svc->Release();
-        }
-    }
-    if (weInit) CoUninitialize();
-    return count;
 }
 
 int runTests() {
@@ -207,9 +144,9 @@ int runTests() {
     }
 
     // -------------------------------------------------------------------
-    // Group 4: locked source file -- either a VSS-captured success (elevated
-    // run, VSS available) or a clean failure that leaves the prior backup
-    // intact and staging cleaned.
+    // Group 4: locked source file -- a clean failure that names the locked
+    //          file, tells the user to close TradeStation Desktop, and
+    //          leaves the prior backup intact and staging cleaned.
     // -------------------------------------------------------------------
     {
         // Lock one source file deny-all so CopyFileExW fails mid-copy.
@@ -225,33 +162,21 @@ int runTests() {
         tsdev::CacheOpResult r = tsdev::backupCache(
             w(src), w(backupRoot), countProgress);
         CloseHandle(h);
-        if (r.status == tsdev::CacheOpStatus::Ok) {
-            // VSS path engaged -- the locked file was captured via snapshot.
-            if (!r.usedVss)
-                return fail("locked-file backup succeeded without VSS", 45);
-            if (readFile(backupRoot / "cache" / "sub" / "b.bin") != "BBBBBB")
-                return fail("VSS-captured content mismatch", 46);
-            if (readFile(backupRoot / "backup.info")
-                    .find("live_source=true") == std::string::npos)
-                return fail("live_source flag missing after VSS", 47);
-            std::fprintf(stdout,
-                         "    PASS: group 4 (locked file captured via "
-                         "VSS)\n");
-        } else {
-            if (readFile(backupRoot / "cache" / "a.bin") != before)
-                return fail("prior backup mutated by failed backup", 42);
-            if (readFile(backupRoot / "backup.info") != infoBefore)
-                return fail("prior backup.info mutated by failed backup",
-                            43);
-            if (fs::exists(backupRoot / ("staging-" +
-                           std::to_string(GetCurrentProcessId()))))
-                return fail("staging not cleaned after failure", 44);
-            std::fprintf(stdout,
-                         "    PASS: group 4 (failed backup, VSS "
-                         "unavailable)\n");
-        }
-        // Either way the visible backup holds the same committed content
-        // (the VSS capture copies identical bytes), so group 5 is unaffected.
+        if (r.status != tsdev::CacheOpStatus::Error)
+            return fail("locked-file backup did not return Error", 41);
+        if (r.message.find("close TradeStation Desktop and retry") ==
+            std::string::npos)
+            return fail("locked-file message missing actionable hint", 45);
+        if (readFile(backupRoot / "cache" / "a.bin") != before)
+            return fail("prior backup mutated by failed backup", 42);
+        if (readFile(backupRoot / "backup.info") != infoBefore)
+            return fail("prior backup.info mutated by failed backup",
+                        43);
+        if (fs::exists(backupRoot / ("staging-" +
+                       std::to_string(GetCurrentProcessId()))))
+            return fail("staging not cleaned after failure", 44);
+        std::fprintf(stdout,
+                     "    PASS: group 4 (locked file -> clean failure)\n");
     }
 
     // -------------------------------------------------------------------
@@ -629,101 +554,7 @@ int runTests() {
     }
 
     // -------------------------------------------------------------------
-    // Group 18: VssSnapshot::buildShadowPath pure path mapping.
-    // -------------------------------------------------------------------
-    {
-        const std::wstring dev =
-            L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy99";
-        // Normal nested path: volume root "C:\" stripped, rest grafted on.
-        if (tsdev::VssSnapshot::buildShadowPath(
-                dev, L"C:\\dir\\sub\\f.bin") !=
-            dev + L"\\dir\\sub\\f.bin")
-            return fail("buildShadowPath nested mapping wrong", 180);
-        // File directly at the volume root (trailing-backslash root strip).
-        if (tsdev::VssSnapshot::buildShadowPath(dev, L"C:\\f.bin") !=
-            dev + L"\\f.bin")
-            return fail("buildShadowPath root-file mapping wrong", 181);
-        // Deeper nesting.
-        if (tsdev::VssSnapshot::buildShadowPath(
-                dev, L"C:\\a\\b\\c\\d\\e.bin") !=
-            dev + L"\\a\\b\\c\\d\\e.bin")
-            return fail("buildShadowPath deep mapping wrong", 182);
-        // Empty member path when the snapshot device is empty.
-        tsdev::VssSnapshot empty;
-        if (!empty.shadowPath(L"C:\\f.bin").empty())
-            return fail("shadowPath on inactive snapshot not empty", 183);
-        std::fprintf(stdout, "    PASS: group 18 (shadowPath mapping)\n");
-    }
-
-    // -------------------------------------------------------------------
-    // Group 19: locked-file integration -- deny-all source file copied via
-    //           a VSS snapshot (in-proc vssapi, or the WMI Win32_ShadowCopy
-    //           fallback on 32-bit builds). If VSS is unavailable (not
-    //           elevated / VSS service off) the graceful Error is asserted
-    //           and the group SKIPs rather than fails. When it engages, a
-    //           WMI shadow-count before/after verifies the snapshot was
-    //           released (DeleteInstance on every exit path).
-    // -------------------------------------------------------------------
-    {
-        const int shadowsBefore = wmiShadowCount();
-        const fs::path lockSrc = g_tmp / L"vss_source";
-        const fs::path lockRoot = g_tmp / L"vss_root";
-        writeFile(lockSrc / "free.bin", "FREE");
-        writeFile(lockSrc / "locked.bin", "LOCKED-DATA-1234567890");
-        HANDLE h = CreateFileW((lockSrc / "locked.bin").wstring().c_str(),
-                               GENERIC_READ, 0, nullptr, OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-            return fail("could not deny-all lock vss_source file", 190);
-        tsdev::CacheOpResult r =
-            tsdev::backupCache(w(lockSrc), w(lockRoot), countProgress);
-        CloseHandle(h);
-        if (r.status == tsdev::CacheOpStatus::Ok) {
-            if (!r.usedVss)
-                return fail("locked-file backup succeeded without VSS", 191);
-            if (readFile(lockRoot / "cache" / "locked.bin") !=
-                "LOCKED-DATA-1234567890")
-                return fail("VSS-captured bytes not identical", 192);
-            if (readFile(lockRoot / "cache" / "free.bin") != "FREE")
-                return fail("non-locked file wrong after VSS backup", 193);
-            const std::string info =
-                readFile(lockRoot / "backup.info");
-            if (info.find("live_source=true") == std::string::npos)
-                return fail("live_source=true missing after VSS backup",
-                            194);
-            // Leak check: the snapshot must be gone after backupCache
-            // returned. WMI shadow deletion is synchronous, but poll
-            // briefly anyway to stay robust against provider lag.
-            if (shadowsBefore >= 0) {
-                int after = wmiShadowCount();
-                for (int i = 0; i < 50 && after > shadowsBefore; ++i) {
-                    Sleep(100);
-                    after = wmiShadowCount();
-                }
-                if (after < 0 || after > shadowsBefore)
-                    return fail("VSS shadow leaked after backupCache", 196);
-            }
-            std::fprintf(stdout,
-                         "    PASS: group 19 (VSS locked-file capture, "
-                         "shadow released)\n");
-        } else {
-            if (r.status != tsdev::CacheOpStatus::Error ||
-                r.message.find("volume snapshot unavailable") ==
-                    std::string::npos ||
-                r.message.find(
-                    "close TradeStation Desktop and retry") ==
-                    std::string::npos)
-                return fail("locked-file backup failed without the VSS "
-                            "graceful message", 195);
-            std::fprintf(stdout,
-                         "    SKIP: group 19 (VSS unavailable / not "
-                         "elevated): %s\n",
-                         r.message.c_str());
-        }
-    }
-
-    // -------------------------------------------------------------------
-    // Group 20: recovery-failed sweep keeps a complete parked old-*.
+    // Group 18: recovery-failed sweep keeps a complete parked old-*.
     //   A crashed swap can leave the only surviving backup under old-*. If
     //   recovery moves fail (here: no-DELETE handles on the parked pair),
     //   the sweep must NOT delete it and the result must note the residue.
@@ -761,11 +592,11 @@ int runTests() {
             readFile(parkedDir / "cache" / "f.bin") != "PARKED")
             return fail("complete parked backup destroyed by sweep", 204);
         std::fprintf(stdout,
-                     "    PASS: group 20 (failed recovery keeps old-*)\n");
+                     "    PASS: group 18 (failed recovery keeps old-*)\n");
     }
 
     // -------------------------------------------------------------------
-    // Group 21: a foreign/future backup format must not restore silently --
+    // Group 19: a foreign/future backup format must not restore silently --
     //           NotFound with a message naming the format.
     // -------------------------------------------------------------------
     {
@@ -787,11 +618,11 @@ int runTests() {
         if (fs::exists(g_tmp / L"fmt_dest"))
             return fail("format=2 restore created a destination", 213);
         std::fprintf(stdout,
-                     "    PASS: group 21 (unsupported format rejected)\n");
+                     "    PASS: group 19 (unsupported format rejected)\n");
     }
 
     // -------------------------------------------------------------------
-    // Group 22: lock probe semantics -- a readonly destination file probes
+    // Group 20: lock probe semantics -- a readonly destination file probes
     //           fine (DELETE access open succeeds), while a share-0-held
     //           file still reports InUse.
     // -------------------------------------------------------------------
@@ -837,11 +668,11 @@ int runTests() {
             }
         }
         std::fprintf(stdout,
-                     "    PASS: group 22 (probe: readonly ok, lock InUse)\n");
+                     "    PASS: group 20 (probe: readonly ok, lock InUse)\n");
     }
 
     // -------------------------------------------------------------------
-    // Group 23: queryVolumeFreeSpace -- success on an existing path and
+    // Group 21: queryVolumeFreeSpace -- success on an existing path and
     //           ancestor-walk from a nonexistent path.
     // -------------------------------------------------------------------
     {
@@ -856,11 +687,11 @@ int runTests() {
             return fail("queryVolumeFreeSpace ancestor-walk failed", 232);
         if (avail2 == 0)
             return fail("ancestor-walk reported 0 free", 233);
-        std::fprintf(stdout, "    PASS: group 23 (queryVolumeFreeSpace)\n");
+        std::fprintf(stdout, "    PASS: group 21 (queryVolumeFreeSpace)\n");
     }
 
     // -------------------------------------------------------------------
-    // Group 24: compressTreeInPlace -- NTFS in-place compression.
+    // Group 22: compressTreeInPlace -- NTFS in-place compression.
     //   Compressible >64KB file gets FILE_ATTRIBUTE_COMPRESSED, reads back
     //   byte-identical, and its on-disk compressed size shrinks; readonly
     //   and <64KB files are skipped; shouldStop() ends the walk.
@@ -947,7 +778,7 @@ int runTests() {
         if (readFile(bgFile) != big)
             return fail("background-compressed content not identical", 251);
         std::fprintf(stdout,
-            "    PASS: group 24 (NTFS compress, %llu->%llu bytes)\n",
+            "    PASS: group 22 (NTFS compress, %llu->%llu bytes)\n",
             static_cast<unsigned long long>(st.bytesBefore),
             static_cast<unsigned long long>(st.bytesAfter));
     }

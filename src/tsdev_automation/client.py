@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Sequence
 
 from . import _pipe
-from .exceptions import ElevationRequiredError, SourceFileError, TsDevCrashError, TsDevError, TsDevWatchdogAbortError, UpdateRefusedError, exception_for
+from .exceptions import SourceFileError, TsDevCrashError, TsDevError, TsDevWatchdogAbortError, UpdateRefusedError, exception_for
 from .results import BatchProgress, BatchProgressCallback, TsDevErrorInfo, TsDevResult
 
 # The component types confirmed in tsdev_cli.cpp (parseType).
@@ -244,8 +244,7 @@ _WHSERVER_RECYCLE_REFUSED_EXIT_CODE = 19
 # Bound on respawn+resubmit per batch call (design Sec. 4.3, max_recycles = 3):
 # each recycle yields a fresh ~1899 MB server, so a re-breach means
 # pathology -- stop and report, don't loop.  Each respawn is another
-# ShellExecuteExW runas launch -- a non-elevated client pays one UAC
-# prompt per respawn.
+# same-user broker launch.
 _MAX_RECYCLES = 3
 
 # Not-run marker message after a recycle REFUSAL (exit 19) -- verbatim
@@ -713,6 +712,13 @@ _kernel32.CloseHandle.restype = wintypes.BOOL
 _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
 _kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
 _kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+_kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_kernel32.OpenProcess.restype = wintypes.HANDLE
+
+# Access rights for the owned broker handle (same-user Popen spawn).
+_PROCESS_TERMINATE = 0x0001
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _advapi32.OpenProcessToken.argtypes = [
     wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
 ]
@@ -758,7 +764,7 @@ def _detect_elevation() -> bool:
         return False
 
 
-# --- Serve broker lifecycle (ShellExecuteExW runas) -----------------------
+# --- Serve broker lifecycle (same-user Popen launch) ----------------------
 
 # ShellExecuteExW constants.
 _SEE_MASK_NOCLOSEPROCESS = 0x00000040
@@ -821,15 +827,14 @@ def _build_serve_parameters(ts_path: str | None, handshake_path: str, verbose: i
     ``TSDEV_RECYCLE_WHSERVER`` / ``TSDEV_NO_RECYCLE_WHSERVER`` env vars
     reach it.  The env forwarding below mirrors the CLI's precedence: an
     env-vs-env conflict resolves to the negative arm, and an explicit
-    kwarg beats the opposite-polarity env var (runas does not inherit the
-    caller's environment block, so the env vars would never reach the
-    broker without this forwarding).
+    kwarg beats the opposite-polarity env var (forwarding the resolved
+    values as flags pins the launch-time effective setting -- env set
+    after spawn can never reach the broker).
 
-    WHServer VAS-headroom guard: ``TSDEV_WHSERVER_*`` env overrides do NOT
-    reach the elevated broker -- ``ShellExecuteExW`` ``runas`` spawns the
-    child with the user's default environment, not the caller's environment
-    block -- so they are forwarded here as explicit CLI flags (which the
-    pre-scan consumes before ``cmdServe`` argument validation).  Non-numeric
+    WHServer VAS-headroom guard: ``TSDEV_WHSERVER_*`` env overrides are
+    forwarded here as explicit CLI flags (which the pre-scan consumes
+    before ``cmdServe`` argument validation) so the launch-time values are
+    pinned regardless of later env changes.  Non-numeric
     or out-of-range MB values are dropped client-side, mirroring the C++
     ``parseMbThreshold`` env rule (garbage keeps the default) instead of
     becoming a hard flag error that would fail the whole broker launch.
@@ -854,7 +859,7 @@ def _build_serve_parameters(ts_path: str | None, handshake_path: str, verbose: i
     if os.environ.get("TSDEV_NO_WHSERVER_VAS_GUARD") not in (None, "", "0"):
         args.append("--no-whserver-vas-guard")
     # Same env->flag forwarding for the dispatch-watchdog bound:
-    # TSDEV_DISPATCH_TIMEOUT_SECS does not reach the elevated broker either.
+    # TSDEV_DISPATCH_TIMEOUT_SECS is pinned on the command line too.
     # Valid range mirrors the C++ parseTimeoutSecs rule: strict
     # decimal "0".."86400" (0 disables); anything else is dropped
     # client-side so the broker keeps its default bound.
@@ -865,8 +870,8 @@ def _build_serve_parameters(ts_path: str | None, handshake_path: str, verbose: i
     # other than "0" restores the legacy traversal in the broker.
     if os.environ.get("TSDEV_TRAVERSE_STRATEGY_DEPENDENTS") not in (None, "", "0"):
         args.append("--traverse-strategy-dependents")
-    # Tri-state WHServer-recycle forwarding (runas drops the caller's env,
-    # so the env arms must ride the command line as explicit flags).
+    # Tri-state WHServer-recycle forwarding (env arms ride the command
+    # line as explicit flags so the launch-time value is pinned).
     # Precedence mirrors the CLI's resolveRecycleMode: an explicit kwarg
     # beats the opposite-polarity env var; with kwarg None an env-vs-env
     # conflict resolves to the negative arm; an env value of "0"
@@ -886,9 +891,9 @@ def _build_serve_parameters(ts_path: str | None, handshake_path: str, verbose: i
             args.append("--recycle-whserver")
         elif no_recycle_env:
             args.append("--no-recycle-whserver")
-    # Same env->flag forwarding for the debug log file: TSDEV_LOG_FILE does
-    # not reach the elevated broker (runas default env), so it is forwarded
-    # as an explicit --log-file flag. Any non-empty value forwards verbatim
+    # Same env->flag forwarding for the debug log file: TSDEV_LOG_FILE is
+    # forwarded as an explicit --log-file flag. Any non-empty value
+    # forwards verbatim
     # (path validation is the CLI's; an open failure only warns and never
     # aborts the broker). The broker records the full diagnostic stream at
     # every level -- its stderr is discarded anyway, so the file is the only
@@ -898,7 +903,7 @@ def _build_serve_parameters(ts_path: str | None, handshake_path: str, verbose: i
     if v:
         args.extend(("--log-file", v))
     args.extend(["-v"] * verbose)
-    # ShellExecuteExW receives a command-line string, not an argv list.
+    # The launch receives a command-line string, not an argv list.
     # list2cmdline uses the quoting rules expected by the Windows C runtime.
     return subprocess.list2cmdline(args)
 
@@ -923,12 +928,12 @@ def _warn_recycle_whserver() -> None:
 
 
 class _ServeBroker:
-    """Manages the elevated ``tsdev_cli serve`` broker process.
+    """Manages the ``tsdev_cli serve`` broker process.
 
-    The broker is started once (via ``ShellExecuteExW`` with ``lpVerb="runas"``,
-    triggering a single UAC prompt) and held open for the lifetime of the
-    owning :class:`TsDevClient` instance.  Operations are sent as framed JSON
-    over a named pipe.
+    The broker is started once (a same-user ``subprocess.Popen`` launch --
+    TS10 needs no elevation; see docs/TS10_PLAN_A_elevation_removal.md) and
+    held open for the lifetime of the owning :class:`TsDevClient` instance.
+    Operations are sent as framed JSON over a named pipe.
 
     The broker is **lazy-started** on the first operation (not in the
     constructor) and shut down via :meth:`shutdown` (registered with
@@ -952,29 +957,30 @@ class _ServeBroker:
         self._recycle_explicit_optout = recycle_whserver is False
         # The launch-time effective Full authorization (kwarg True, or the
         # env read at spawn when the kwarg is None): the flag lives on the
-        # broker's command line and runas does not inherit the caller's
-        # env, so TSDEV_RECYCLE_WHSERVER set after the broker started is
+        # broker's command line, so TSDEV_RECYCLE_WHSERVER set after the
+        # broker started is
         # silently inert -- the batch paths warn on it.
         self._recycle_authorized_at_launch = False
         self._process_handle: int | None = None
         self._pipe_handle: int | None = None
         self._pid: int | None = None
+        self._proc: subprocess.Popen | None = None
         self._started = False
         self._shutdown_registered = False
 
     def start(self) -> None:
-        """Start the broker via ``ShellExecuteExW`` (one UAC prompt).
+        """Start the broker via a same-user ``subprocess.Popen`` launch.
 
         Steps:
         1. Create a temp file path for the pipe-name handshake.
-        2. ``ShellExecuteExW`` with ``SEE_MASK_NOCLOSEPROCESS`` + ``runas`` +
-           ``serve --serve-pipe-file <tmp>`` + ``SW_HIDE``.
+        2. ``subprocess.Popen`` with ``serve --serve-pipe-file <tmp>`` +
+           ``CREATE_NO_WINDOW``, then ``OpenProcess`` for an owned handle.
         3. Poll the temp file (up to 30 s) for the pipe name line.
         4. Connect to the pipe via :func:`_pipe.connect`.
 
-        Raises :class:`PermissionError` if the user declines the UAC prompt,
+        Raises :class:`TsDevError` when the process handle cannot be opened,
         :class:`TimeoutError` if the broker does not write the pipe file in
-        time, or :class:`TsDevError` on other failures.
+        time, or :class:`OSError` on spawn failure.
         """
         if self._started:
             return
@@ -983,10 +989,10 @@ class _ServeBroker:
         # not replace that handle with a new broker; clean it up first.
         if self._process_handle is not None or self._pipe_handle is not None:
             self._reset_pipe()
-        # Validate the CLI path before invoking ShellExecuteExW.  Without this
-        # check, a missing CLI binary would surface as a Windows "cannot find
-        # file" dialog rather than a clean Python FileNotFoundError -- the same
-        # validation the subprocess.run path applies in _run_cli/_run_batch.
+        # Validate the CLI path before spawning.  Without this check, a
+        # missing CLI binary would surface as an opaque OSError rather than a
+        # clean Python FileNotFoundError -- the same validation the
+        # subprocess.run path applies in _run_cli/_run_batch.
         if not self._cli_path.is_file():
             raise FileNotFoundError(f"tsdev_cli.exe not found at {self._cli_path!s}")
         # 1. Temp file path for the pipe-name handshake.  We create the file
@@ -1000,9 +1006,10 @@ class _ServeBroker:
             except OSError:
                 pass
 
-            # 2. ShellExecuteExW with runas.  lpParameters is one command-line
-            #    string, so quote path arguments using the Windows C-runtime
-            #    rules rather than interpolating them into the string.
+            # 2. Same-user subprocess.Popen launch (TS10: asInvoker, no UAC).
+            #    lpParameters is one command-line string, so quote path
+            #    arguments using the Windows C-runtime rules rather than
+            #    interpolating them into the string.
             params = _build_serve_parameters(self._ts_path, tmp_path, self._verbose,
                                              recycle_whserver=self._recycle_whserver)
             # Pin the launch-time effective Full authorization BEFORE the
@@ -1020,28 +1027,32 @@ class _ServeBroker:
                     os.environ.get("TSDEV_RECYCLE_WHSERVER")
                     not in (None, "", "0")
                 )
-            sei = _SHELLEXECUTEINFOW()
-            sei.cbSize = ctypes.sizeof(sei)
-            sei.fMask = _SEE_MASK_NOCLOSEPROCESS
-            sei.hwnd = None
-            sei.lpVerb = "runas"
-            sei.lpFile = str(self._cli_path)
-            sei.lpParameters = params
-            sei.lpDirectory = None
-            sei.nShow = _SW_HIDE
 
             try:
-                ok = _shell32.ShellExecuteExW(ctypes.byref(sei))
-                if not ok:
-                    err = ctypes.windll.kernel32.GetLastError()
-                    raise PermissionError(f"UAC declined or ShellExecuteExW failed (err={err})")
-                if (
-                    sei.hProcess is None
-                    or int(sei.hProcess) == 0
-                    or int(sei.hProcess) == _INVALID_HANDLE_VALUE
-                ):
-                    raise PermissionError("UAC declined: no process handle returned")
-                self._process_handle = int(sei.hProcess)
+                proc = subprocess.Popen(
+                    f'"{self._cli_path}" {params}',
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                self._pid = proc.pid
+                self._proc = proc
+                # Owned handle for WaitForSingleObject/GetExitCodeProcess/
+                # TerminateProcess/CloseHandle (Popen's _handle stays its own).
+                h = _kernel32.OpenProcess(
+                    _PROCESS_QUERY_LIMITED_INFORMATION
+                    | _SYNCHRONIZE
+                    | _PROCESS_TERMINATE,
+                    False,
+                    proc.pid,
+                )
+                if not h or int(h) == 0 or int(h) == _INVALID_HANDLE_VALUE:
+                    proc.kill()
+                    raise TsDevError(
+                        message=f"OpenProcess on serve broker pid {proc.pid} failed"
+                    )
+                self._process_handle = int(h)
 
                 # 3. Poll the temp file (up to 30 s) for the pipe name, then
                 #    connect.  The handshake file is removed by the outer
@@ -1130,8 +1141,8 @@ class _ServeBroker:
                     # The broker's dispatch watchdog fired
                     # TerminateProcess(15): a warehouse dispatch exceeded its
                     # bound or WHServer.exe crashed/vanished mid-flight.  Do
-                    # NOT reconnect/retry -- a fresh elevated broker would
-                    # spawn a new UAC prompt and retry the same request into
+                    # NOT reconnect/retry -- a fresh broker would retry the
+                    # same request into
                     # the same wedged WHServer.  The abort detail (the
                     # "WATCHDOG ABORT: ..." line) goes to the broker's own
                     # stderr, which is not captured over the pipe; the exit
@@ -1340,21 +1351,13 @@ class TsDevClient:
     timeout:
         Subprocess timeout in seconds.  ``None`` means no timeout.
     use_serve:
-        When ``True`` (the default) and the Python session is NOT elevated,
-        single-item operations are routed through an elevated ``tsdev_cli
-        serve`` broker (started once via a single UAC prompt) instead of
-        spawning a fresh elevated child per op -- so a non-elevated session
-        pays one UAC prompt for the whole process lifetime rather than one
-        per operation.  When already elevated, or when ``use_serve=False`` is
-        passed explicitly from an already elevated process, the existing
-        ``subprocess.run`` path is used directly (zero overhead, no broker, no
-        extra UAC).  Direct ``tsdev_cli`` subprocess mode requires an elevated
-        administrator process.  A non-elevated Python caller with
-        ``use_serve=False`` raises
-        :class:`~tsdev_automation.exceptions.ElevationRequiredError` before
-        launch; a non-elevated direct ``tsdev_cli`` invocation returns a
-        not-elevated error (see AGENTS.md and docs/BUILD.md for the
-        authoritative elevation contract, including the exit code).  Batch ops are
+        When ``True`` (the default), single-item operations are routed
+        through a long-lived ``tsdev_cli serve`` broker (a same-user
+        subprocess, started once -- TS10 needs no elevation; see
+        docs/TS10_PLAN_A_elevation_removal.md) instead of spawning a fresh
+        child per op.  ``use_serve=False`` uses the existing
+        ``subprocess.run`` direct path (one child per op; also same-user
+        and elevation-free).  Batch ops are
         routed through the broker by looping over individual
         items -- the broker's long-lived TsDevLib (flushPerItem=false) makes
         this as efficient as the C++ batch path (no per-op process spawn, no
@@ -1382,10 +1385,9 @@ class TsDevClient:
         serve broker at launch; ``False`` forwards the explicit
         ``--no-recycle-whserver`` opt-out (Off mode: a below-floor breach
         hard-aborts with exit 14) the same way -- the explicit flag is
-        forwarded even on the broker launch because ``runas`` does not
-        inherit the caller's environment block, so the negative
-        ``TSDEV_NO_RECYCLE_WHSERVER`` env var could not reach the broker
-        otherwise, and an explicit kwarg beats the opposite-polarity env
+        forwarded on the broker launch too so the launch-time value is
+        pinned (env set after spawn cannot reach the broker), and an
+        explicit kwarg beats the opposite-polarity env
         var (the CLI's pinned precedence).  The flag AUTHORIZES the
         recycle -- the zero-client census gate still applies.  On the
         DIRECT path an explicit authorization (``True`` here or the
@@ -1413,9 +1415,8 @@ class TsDevClient:
         broker through the broker's own environment block -- the client
         cannot veto it (an explicit ``False`` kwarg does shadow it on the
         broker's command line, by the CLI's flag-beats-env precedence).
-        In serve mode each recycle respawns the elevated broker -- a
-        non-elevated client faces one UAC prompt per respawn (unattended
-        non-elevated runs must not set this).
+        In serve mode each recycle respawns the broker (a same-user
+        launch; unattended runs impose no extra prompt).
     """
 
     def __init__(
@@ -1440,23 +1441,23 @@ class TsDevClient:
         self.ts_path: str | None = ts_path
         self.timeout: float | None = timeout
         self.verbose = max(0, min(int(verbose), 2))
-        # Serve-broker integration (TVS-K.5).  When ``use_serve`` is True and
-        # the Python session is NOT elevated, single-item ops are routed
-        # through an elevated serve broker (one UAC prompt) instead of
-        # spawning a fresh elevated child per op.  When already elevated, the
-        # existing ``subprocess.run`` path is used directly.  Direct mode is
-        # valid only for an elevated administrator process; with
-        # ``use_serve=False`` and a non-elevated session, _run_cli/_run_batch
-        # raise ElevationRequiredError before launching the CLI.
+        # Serve-broker integration.  When ``use_serve`` is True, single-item
+        # ops are routed through a same-user serve broker (one spawn per
+        # session) instead of spawning a fresh child per op; ``False`` uses
+        # the direct subprocess.run path.  TS10 needs no elevation for
+        # either path (docs/TS10_PLAN_A_elevation_removal.md).
         self._use_serve = use_serve
+        # Retained ONLY for the self-update path (owner decision 2): an
+        # already-elevated session runs `update` directly; a non-elevated
+        # session requests elevation at runtime via runas.
         self._is_elevated = _detect_elevation()
         # Tri-state gated WHServer-recycle authorization (design
         # Section 6.1/4.3 + the tri-state addendum). None forwards nothing
         # (the CLI's RescueOnly default + its own env apply); True forwards
         # the explicit --recycle-whserver flag (Full); False forwards the
         # explicit --no-recycle-whserver opt-out (Off) -- on batch-*
-        # command lines and on the serve broker launch (runas drops env,
-        # so the negative env cannot reach the broker otherwise). The flag
+        # command lines and on the serve broker launch (explicit flags pin
+        # the launch-time precedence). The flag
         # authorizes the recycle -- the zero-client census gate still
         # applies.
         self._recycle_whserver = recycle_whserver
@@ -1481,7 +1482,7 @@ class TsDevClient:
 
         The result's ``.cache`` dict carries the payload (``path``,
         ``files``/``bytes``/``elapsed_secs``/``created``, optional
-        ``live_source``/``used_vss``/``skipped`` keys).  Raises
+        ``skipped`` key).  Raises
         :class:`~tsdev_automation.exceptions.TsDevCacheError` on cache I/O
         failure (exit 16) and
         :class:`~tsdev_automation.exceptions.TsDevCacheCancelledError` when
@@ -1832,9 +1833,8 @@ class TsDevClient:
         ``cancelled`` markers that never invoke the callback.  A callback
         exception aborts the batch and propagates unchanged.  The semantics
         are identical on the serve path (tagged broker requests) and on the
-        direct elevated path (``--batch-progress-control`` cooperative
-        stdin control); a non-elevated ``use_serve=False`` session still
-        raises ``ElevationRequiredError`` before the CLI is launched.
+        direct path (``--batch-progress-control`` cooperative
+        stdin control).
 
         ``backup_cache``/``restore_cache``/``cache_backup_policy`` run the
         CLI's cache phase once before the batch (see :meth:`_cache_flag_args`).
@@ -2328,14 +2328,11 @@ class TsDevClient:
     def _serve_active(self) -> bool:
         """Return ``True`` when single-item ops should route through the broker.
 
-        The broker path is used ONLY when the Python session is NOT elevated
-        AND ``use_serve`` is True.  When already elevated, the existing
-        ``subprocess.run`` path is used directly (zero overhead, no extra UAC).
-        Direct subprocess mode is valid only when the Python process is
-        elevated; with ``use_serve=False`` in a non-elevated session,
-        _run_cli/_run_batch raise ElevationRequiredError before launch.
+        TS10: ``use_serve`` is a pure performance option, never a privilege
+        mechanism -- the broker runs whenever ``use_serve=True`` (no more
+        elevated-shell bypass). Direct subprocess mode also runs unelevated.
         """
-        return self._use_serve and not self._is_elevated
+        return self._use_serve
 
     def broker_process_handle(self) -> int | None:
         """Return the broker process handle, or None if no broker is running.
@@ -2740,17 +2737,13 @@ class TsDevClient:
             )
         if recycle:
             # Post-validation ordering (mirrors the C++ Sec. 6.3 emission at
-            # tsdev_cli.cpp ~:6680-6687): refuse the noguard conflict
-            # BEFORE warning, and warn only when a child will actually be
-            # spawned -- a non-elevated use_serve=False client raises
-            # ElevationRequiredError inside _run_batch before any child
-            # exists, so it must not see a warning about a recycle that
-            # cannot run.
+            # tsdev_cli.cpp ~:6680-6687): refuse the noguard conflict BEFORE
+            # warning. TS10: a child always runs (broker or direct CLI), so
+            # the client-side warning is unconditional.
             self._check_recycle_whserver_noguard(recycle_whserver)
-            if self._is_elevated or self._use_serve:
-                # The CLI's Sec. 6.3 warning goes to captured child stderr
-                # (not surfaced by default) -- emit the client-side brief.
-                _warn_recycle_whserver()
+            # The CLI's Sec. 6.3 warning goes to captured child stderr
+            # (not surfaced by default) -- emit the client-side brief.
+            _warn_recycle_whserver()
         # Tri-state flag emission.  An explicit ctor opt-out (False)
         # forwards --no-recycle-whserver: on the direct path the flag
         # makes the opt-out explicit and beats the opposite-polarity
@@ -3033,11 +3026,10 @@ class TsDevClient:
             )
         if recycle:
             # Same post-validation ordering as _batch (noguard refusal
-            # before warning; no warning when the elevation guard will
-            # raise before any child exists).
+            # before warning; TS10: a child always runs, so the warning is
+            # unconditional).
             self._check_recycle_whserver_noguard(recycle_whserver)
-            if self._is_elevated or self._use_serve:
-                _warn_recycle_whserver()
+            _warn_recycle_whserver()
         t = _validate_type(type_)
         exts = list(extensions) if extensions else []
         for e in exts:
@@ -3330,19 +3322,10 @@ class TsDevClient:
         return text
 
     def _run_cli(self, cmd: list[str]) -> TsDevResult:
-        # Direct tsdev_cli subprocess mode requires an elevated administrator
-        # process.  When use_serve=False and the Python session is NOT
-        # elevated, raise ElevationRequiredError BEFORE attempting the
-        # subprocess call.  A direct tsdev_cli invocation in that state
-        # returns a not-elevated error; the Python guard provides the
-        # client-side exception instead.  The authoritative elevation
-        # contract (direct-CLI / serve broker / use_serve / exit code) lives
-        # in AGENTS.md and docs/BUILD.md; see those instead of restating the
-        # exit-code detail here.  When the session IS elevated this guard is
-        # a no-op.  When use_serve=True and not elevated, this method is
-        # never reached (the serve-broker path is taken instead).
-        if not self._use_serve and not self._is_elevated:
-            raise ElevationRequiredError()
+        # TS10: direct tsdev_cli subprocess mode runs unelevated -- no
+        # elevation preflight (the CLI binary is asInvoker; see
+        # docs/TS10_PLAN_A_elevation_removal.md). When use_serve=True this
+        # method is never reached (the serve-broker path is taken instead).
         if not self.cli_path.is_file():
             raise FileNotFoundError(f"tsdev_cli.exe not found at {self.cli_path!s}")
         try:
@@ -3557,18 +3540,10 @@ class TsDevClient:
         the exit-18 resume contract; every pre-array failure raises
         exactly as ``_run_batch`` did historically.
         """
-        # Elevation guard: direct tsdev_cli subprocess mode requires an
-        # elevated administrator process.  When use_serve=False and the
-        # session is not elevated, raise ElevationRequiredError BEFORE
-        # attempting the subprocess call; a direct CLI invocation in that
-        # state returns a not-elevated error.  The authoritative elevation
-        # contract (direct-CLI / serve broker / use_serve / exit code) lives
-        # in AGENTS.md and docs/BUILD.md; see those instead of restating the
-        # exit-code detail here.  When use_serve=True and not elevated, batch
-        # ops are routed through the broker in _batch_serve/_batch_dir_serve
-        # before reaching here.
-        if not self._use_serve and not self._is_elevated:
-            raise ElevationRequiredError()
+        # TS10: direct tsdev_cli subprocess mode runs unelevated -- no
+        # elevation preflight. When use_serve=True, batch ops are routed
+        # through the broker in _batch_serve/_batch_dir_serve before
+        # reaching here.
         if not self.cli_path.is_file():
             raise FileNotFoundError(f"tsdev_cli.exe not found at {self.cli_path!s}")
         try:
@@ -3651,9 +3626,7 @@ class TsDevClient:
         stdout JSON array is authoritative -- close-failure rewrites and
         exit-12 cancellation markers included.
         """
-        # Same elevation preflight as _run_cli/_run_batch -- before Popen.
-        if not self._use_serve and not self._is_elevated:
-            raise ElevationRequiredError()
+        # TS10: no elevation preflight (same as _run_cli/_run_batch).
         if not self.cli_path.is_file():
             raise FileNotFoundError(f"tsdev_cli.exe not found at {self.cli_path!s}")
 

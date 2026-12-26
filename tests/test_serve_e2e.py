@@ -1,11 +1,9 @@
 """E2E test for serve mode (TVS-K.6a).
 
-This test MUST run from a NON-elevated Python process. When run elevated,
-it skips automatically (serve mode is not used when already elevated).
+TS10 / Plan A: everything is same-user -- the serve broker is a
+non-elevated subprocess and this test runs in any session.
 
-Run via: tests/run_serve_e2e.ps1 (launches this test unelevated via Task
-Scheduler; the serve broker's normal elevation request is handled by Windows
-UAC consent).
+Run via: tests/run_serve_e2e.ps1 (invokes this file directly).
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tsdev_automation.client import TsDevClient, BatchItem, _detect_elevation
+from tsdev_automation.client import TsDevClient, BatchItem
 from tsdev_automation.exceptions import TsDevError, CompileError
 
 
@@ -65,16 +63,13 @@ def _assert_cancelled_marker(result, op: str, type_: str, name: str) -> None:
 class TestServeE2E:
     """Full lifecycle E2E test for serve mode (TVS-K.6a).
 
-    Verifies that a non-elevated Python process can use TsDevClient(use_serve=True)
-    to auto-start an elevated broker (one ShellExecuteExW "runas") and perform
+    Verifies that a Python process can use TsDevClient(use_serve=True)
+    to auto-start a same-user broker (one subprocess.Popen) and perform
     insert -> exists -> get-source -> modify -> get-source -> delete -> exists
     against the real TSDev Library, with only ONE broker process for all ops.
     """
 
     def test_serve_full_lifecycle(self):
-        # Skip if elevated -- serve mode only activates when NOT elevated
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "ServeE2eTestStrat"
@@ -101,7 +96,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve should be active (not elevated + use_serve=True)"
+            "serve should be active (use_serve=True)"
         )
 
         broker_handle: int | None = None
@@ -182,8 +177,6 @@ class TestServeE2E:
         cleanup owner (doInsert) must use deleteEntry(flush=false) in serve
         mode so the warehouse stays open for the session lifetime.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "ServeE2eCompileFail"
@@ -247,30 +240,30 @@ class TestServeE2E:
             for name in (test_name, valid_name):
                 _cleanup(client, name)
 
-    # -- TVS-L.14b: real non-elevated Python batch-over-serve E2E -----------
+    # -- TVS-L.14b: real same-user batch-over-serve E2E -------------------
 
     def test_serve_batch_over_serve_l14b(self):
-        """TVS-L.14b GREEN (test-only): real non-elevated Python
+        """TVS-L.14b GREEN (test-only): real same-user Python
         batch-over-serve E2E.
 
         Drives ``batch_insert`` -> ``batch_modify`` -> ``batch_upsert``
         (existing -> modify-path) -> ``exists`` -> ``batch_delete`` ->
-        ``exists`` (after delete) entirely through the elevated serve broker
-        from a NON-elevated Python process, against the real TSDev Library.
+        ``exists`` (after delete) entirely through the same-user serve broker
+        from the Python process, against the real TSDev Library.
 
         Invariants verified (each is a hard failure if violated):
 
         1. **Fail if serve is bypassed.** ``client._serve_active()`` must be
-           ``True`` (the serve path is active because the session is not
-           elevated and ``use_serve`` defaults to ``True``). The pre-cleanup
+           ``True`` (the serve path is active whenever ``use_serve``
+           defaults to ``True``; TS10 needs no elevation). The pre-cleanup
            loop may start the broker (its ``delete`` calls go through the
            broker), so the handle may already be non-``None`` before the
            first batch op. The real bypass/lifetime proof is that the same
            broker handle, captured once and asserted identical after every
            subsequent batch op (Invariant 2), stays stable across the whole
            batch -- proving the broker was actually started and used, not the
-           ``subprocess.run`` direct path. If serve were bypassed (e.g.
-           already elevated, or ``use_serve=False``), the handle would stay
+           ``subprocess.run`` direct path. If serve were bypassed
+           (``use_serve=False``), the handle would stay
            ``None`` and the Invariant 2 assertions fail.
 
         2. **Same broker / TsDevLib lifetime across the batch.** The broker
@@ -310,10 +303,6 @@ class TestServeE2E:
            ``TS_AUTO_PY_SERVE_BATCH_L14B_<NN>`` prefix, unique to this test
            and disposable across runs.
         """
-        # Skip if elevated -- serve mode only activates when NOT elevated.
-        # run_serve_e2e.ps1 launches this test unelevated via Task Scheduler.
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
 
@@ -349,22 +338,10 @@ class TestServeE2E:
         client = TsDevClient(cli_path=cli_path)
 
         # --- Invariant 1: fail if serve is bypassed -----------------------
-        # The serve path is active ONLY when not elevated and use_serve is
-        # True (the default). If this is False, the batch ops below would
-        # fall back to direct subprocess.run: the default
-        # requireAdministrator manifest uses normal Windows UAC handling and
-        # a launch that cannot be elevated may fail with
-        # ERROR_ELEVATION_REQUIRED (Windows error 740) before the CLI starts;
-        # an asInvoker build reaches the runtime guard and returns exit 11
-        # (not_elevated). If elevated, the direct path bypasses the broker --
-        # neither is what this test is verifying. Note: the pre-cleanup loop
-        # below may already start
-        # the broker (its delete calls route through serve), so the handle
-        # may be non-None before the first batch op. The real bypass/lifetime
-        # proof is the stable same-handle assertion across all batch ops
-        # (Invariant 2), not the handle being None-vs-nonNone at this point.
+        # The serve path is active whenever use_serve is True (TS10: the
+        # broker is a same-user subprocess; elevation state is irrelevant).
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the batch-over-serve path is not being exercised"
         )
 
@@ -532,7 +509,7 @@ class TestServeE2E:
             # production-verified batch_delete did not complete (e.g. an
             # assertion failure mid-test). It does best-effort individual
             # deletes of every created name, then shuts the broker down so
-            # no elevated broker process is leaked.
+            # no broker process is leaked.
             for n in names:
                 try:
                     client.delete("strategy", n)
@@ -558,7 +535,7 @@ class TestServeE2E:
         Hard invariants:
 
         1. **Serve must not be bypassed.** ``client._serve_active()`` is true
-           because the test runs non-elevated and ``use_serve`` defaults to
+           because ``use_serve`` defaults to
            ``True``.
 
         2. **Same broker / TsDevLib lifetime.** The broker handle captured
@@ -586,10 +563,6 @@ class TestServeE2E:
            the two created items (A and B) and asserts success before the
            ``finally`` emergency sanitation.
         """
-        # Skip if elevated -- serve mode only activates when NOT elevated.
-        # run_serve_e2e.ps1 launches this test unelevated via Task Scheduler.
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
 
@@ -613,9 +586,9 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
 
-        # Fail if serve is bypassed (non-elevated + use_serve=True).
+        # Fail if serve is bypassed (use_serve=True).
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the mixed-outcome batch path is not being exercised"
         )
 
@@ -719,7 +692,7 @@ class TestServeE2E:
         finally:
             # Emergency sanitation ONLY. Best-effort individual deletes of every
             # name that could have been created, then broker shutdown so no
-            # elevated broker process is leaked.
+            # broker process is leaked.
             for n in (name_a, name_b, name_c):
                 try:
                     client.delete("strategy", n)
@@ -748,10 +721,6 @@ class TestServeE2E:
 
         Mirrors the DIRECT-mode upsert-both-branches coverage but in serve mode.
         """
-        # Skip if elevated -- serve mode only activates when NOT elevated.
-        # run_serve_e2e.ps1 launches this test unelevated via Task Scheduler.
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
 
@@ -775,9 +744,9 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
 
-        # Fail if serve is bypassed (non-elevated + use_serve=True).
+        # Fail if serve is bypassed (use_serve=True).
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the upsert batch path is not being exercised"
         )
 
@@ -892,7 +861,7 @@ class TestServeE2E:
         finally:
             # Emergency sanitation ONLY. Best-effort individual deletes of every
             # name that could have been created, then broker shutdown so no
-            # elevated broker process is leaked.
+            # broker process is leaked.
             for n in (name_new1, name_new2, name_exist):
                 try:
                     client.delete("strategy", n)
@@ -917,8 +886,6 @@ class TestServeE2E:
         returns per-item results, and preserves the same broker handle across
         both operations.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
         cli_path = _find_cli()
 
         names = [
@@ -944,7 +911,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the batch-over-serve path is not being exercised"
         )
 
@@ -1023,8 +990,6 @@ class TestServeE2E:
         item receives a fresh ProgId, with the same broker handle across the
         whole directory upsert.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
         cli_path = _find_cli()
 
         name_a = "TS_AUTO_PY_SERVE_DIR_L16_UA"
@@ -1058,7 +1023,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the batch-over-serve path is not being exercised"
         )
 
@@ -1150,8 +1115,6 @@ class TestServeE2E:
         across the modify. Serve-mode analog of the DIRECT-mode
         ``test_e2e_batch_modify_dir`` in ``tests/test_tsdev_client.py``.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
         cli_path = _find_cli()
 
         name_a = "TS_AUTO_PY_SERVE_DIR_L16_MA"
@@ -1185,7 +1148,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the batch-over-serve path is not being exercised"
         )
 
@@ -1276,8 +1239,6 @@ class TestServeE2E:
         ``.el`` + ``.txt`` filter so the .txt file is picked up and inserted
         through the serve broker.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
         cli_path = _find_cli()
 
         name = "TS_AUTO_PY_SERVE_DIR_L16_TXT"
@@ -1298,7 +1259,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the batch-over-serve path is not being exercised"
         )
 
@@ -1363,7 +1324,7 @@ class TestServeE2E:
     def test_serve_batch_on_progress_tvsb(self):
         """TVS B live: ``on_progress`` callbacks over the real serve broker.
 
-        Non-elevated auto-broker E2E proving the serve batch progress
+        Same-user auto-broker E2E proving the serve batch progress
         contract end-to-end:
 
         1. ``BatchProgress`` callbacks fire synchronously in input order
@@ -1377,8 +1338,6 @@ class TestServeE2E:
            usable after cancellations.
         4. UUID-derived disposable names; exact cleanup in ``finally``.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         import uuid
 
@@ -1410,7 +1369,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True); "
+            "serve must be active (use_serve=True); "
             "if this fails the batch-over-serve path is not being exercised"
         )
 
@@ -1513,7 +1472,7 @@ class TestServeE2E:
 
         finally:
             # Exact cleanup: every name this test could have created, then
-            # broker shutdown so no elevated broker process is leaked.
+            # broker shutdown so no broker process is leaked.
             for n in names:
                 try:
                     client.delete("strategy", n)
@@ -1529,10 +1488,8 @@ class TestServeE2E:
 
     def test_serve_single_op_upsert(self):
         """TVS-L.17 GREEN (test-only): serve single-op upsert covers both
-        the insert-path and modify-path through one elevated broker.
+        the insert-path and modify-path through one same-user broker.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "TS_AUTO_PY_SERVE_UPSERT_L17_001"
@@ -1548,7 +1505,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path, use_serve=True)
         assert client._serve_active(), (
-            "serve should be active (not elevated + use_serve=True)"
+            "serve should be active (use_serve=True)"
         )
 
         broker_handle: int | None = None
@@ -1625,10 +1582,8 @@ class TestServeE2E:
 
     def test_serve_strategy_lifecycle_l18(self):
         """TVS-L.18 GREEN (test-only): serve single-op lifecycle for strategy
-        (insert -> modify -> delete) through one elevated broker.
+        (insert -> modify -> delete) through one same-user broker.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "TS_AUTO_PY_SERVE_LIFE_L18_001"
@@ -1642,7 +1597,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path, use_serve=True)
         assert client._serve_active(), (
-            "serve should be active (not elevated + use_serve=True)"
+            "serve should be active (use_serve=True)"
         )
 
         broker_handle: int | None = None
@@ -1699,10 +1654,8 @@ class TestServeE2E:
 
     def test_serve_function_lifecycle_l18(self):
         """TVS-L.18 GREEN (test-only): serve single-op lifecycle for function
-        (insert -> modify -> delete) through one elevated broker.
+        (insert -> modify -> delete) through one same-user broker.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "TS_AUTO_PY_SERVE_LIFE_L18_002"
@@ -1712,7 +1665,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path, use_serve=True)
         assert client._serve_active(), (
-            "serve should be active (not elevated + use_serve=True)"
+            "serve should be active (use_serve=True)"
         )
 
         broker_handle: int | None = None
@@ -1769,10 +1722,8 @@ class TestServeE2E:
 
     def test_serve_indicator_lifecycle_l18(self):
         """TVS-L.18 GREEN (test-only): serve single-op lifecycle for indicator
-        (insert -> modify -> delete) through one elevated broker.
+        (insert -> modify -> delete) through one same-user broker.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "TS_AUTO_PY_SERVE_LIFE_L18_003"
@@ -1782,7 +1733,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path, use_serve=True)
         assert client._serve_active(), (
-            "serve should be active (not elevated + use_serve=True)"
+            "serve should be active (use_serve=True)"
         )
 
         broker_handle: int | None = None
@@ -1839,10 +1790,8 @@ class TestServeE2E:
 
     def test_serve_tradingapp_lifecycle_l18(self):
         """TVS-L.18 GREEN (test-only): serve single-op lifecycle for tradingapp
-        (insert -> modify -> delete) through one elevated broker.
+        (insert -> modify -> delete) through one same-user broker.
         """
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         test_name = "TS_AUTO_PY_SERVE_LIFE_L18_004"
@@ -1852,7 +1801,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path, use_serve=True)
         assert client._serve_active(), (
-            "serve should be active (not elevated + use_serve=True)"
+            "serve should be active (use_serve=True)"
         )
 
         broker_handle: int | None = None
@@ -1912,7 +1861,7 @@ class TestServeE2E:
     def test_serve_long_lived_stress_l15(self):
         """TVS-L.15 GREEN (test-only): thin opt-in serve long-lived stress.
 
-        Drives tens-to-low-hundreds of operations through ONE elevated serve
+        Drives tens-to-low-hundreds of operations through ONE same-user serve
         broker (one ``TsDevLib`` instance, ``flushPerItem=false`` for the whole
         session), asserts the broker process handle never changes (no restart),
         injects ONE compile failure mid-run then a recovery op on the same
@@ -1939,9 +1888,6 @@ class TestServeE2E:
         # Opt-in gate.
         if os.environ.get("TS_SERVE_STRESS") != "1":
             pytest.skip("opt-in: set TS_SERVE_STRESS=1 to run the serve long-lived stress")
-        # Skip if elevated -- serve mode only activates when NOT elevated.
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
 
@@ -1988,7 +1934,7 @@ class TestServeE2E:
 
         client = TsDevClient(cli_path=cli_path)
         assert client._serve_active(), (
-            "serve must be active (non-elevated session + use_serve=True)"
+            "serve must be active (use_serve=True)"
         )
 
         # --- Snapshot pre-existing crash-reporter PIDs (TVS-L.15) ----------
@@ -2111,7 +2057,7 @@ class TestServeE2E:
         finally:
             # Emergency sanitation ONLY (safety net for mid-test assertion
             # failures): best-effort delete every disposable name + shutdown
-            # the broker so no elevated broker process is leaked.
+            # the broker so no broker process is leaked.
             for nm in names + [fault_name]:
                 try:
                     client.delete("strategy", nm)
@@ -2125,7 +2071,7 @@ class TestServeE2E:
 
     def test_serve_vas_guard_abort(self, monkeypatch):
         """TVS-1c GREEN (test-only): WHServer VAS-headroom guard on the
-        serve path, end to end through the real elevated broker.
+        serve path, end to end through the real same-user broker.
 
         Two-threshold policy (``vasGuardAction``, ``whserver_health.h``):
         the 256/64 MB pair is the RECYCLE TRIGGER, the 64/32 MB pair
@@ -2141,8 +2087,8 @@ class TestServeE2E:
         the guard passes with normal WHServer headroom.
         Phase 2 (floor breach): ``TSDEV_WHSERVER_FREE_MB=6000`` +
         ``TSDEV_WHSERVER_ABORT_FREE_MB=5000`` (both forwarded to the broker
-        as explicit ``--whserver-*`` flags because ``runas`` does not
-        inherit env; the trigger is raised together with the floor because
+        as explicit ``--whserver-*`` flags (pinned on the spawn
+        command line; the trigger is raised together with the floor because
         ``vasThresholdsInverted`` rejects a trigger below the floor with
         exit 1 before the pipe file is written). The client is constructed
         with the EXPLICIT ``recycle_whserver=False`` opt-out (forwarded as
@@ -2163,15 +2109,12 @@ class TestServeE2E:
         (``exists`` answers true), so this phase carries its own delete
         cleanup. The broker's one-shot
         ``whserver_vas_continue`` notice rides the BROKER's stderr, which
-        the hidden ``runas`` spawn discards (the response frame carries no
+        the hidden spawn discards (the response frame carries no
         diagnostics lane), so it is not client-observable here; its JSON
         shape (event name + ``action:"continue"``) is pinned by
         ``tests/test_recycle_resume.cpp`` check15 and the direct path's
         captured stderr carries it (live-probed 2026-10-28).
         """
-        # Skip if elevated -- serve mode only activates when NOT elevated.
-        if _detect_elevation():
-            pytest.skip("serve E2E must run non-elevated; use run_serve_e2e.ps1")
 
         cli_path = _find_cli()
         names = ["TS_AUTO_PY_SERVE_VAS_01", "TS_AUTO_PY_SERVE_VAS_02"]
@@ -2211,9 +2154,8 @@ class TestServeE2E:
                 _cleanup(client1, nm)
 
         # --- Phase 2: floor breach -> broker refuses mutating requests ---
-        # ShellExecuteExW runas does NOT inherit the caller's environment
-        # block, so _build_serve_parameters forwards TSDEV_WHSERVER_* to the
-        # broker as explicit --whserver-* flags. The FLOOR pair is the
+        # _build_serve_parameters pins TSDEV_WHSERVER_* onto the broker's
+        # spawn command line as explicit --whserver-* flags. The FLOOR pair is the
         # hard-abort threshold: TSDEV_WHSERVER_ABORT_FREE_MB=5000 is above
         # any possible non-LAA 32-bit free VAS (~2 GB ceiling), so the guard
         # ALWAYS breaches while WHServer.exe is running. The trigger is
@@ -2221,9 +2163,8 @@ class TestServeE2E:
         # trigger below the floor outright (exit 1 before the pipe file is
         # written), so the floor cannot be breached alone.
         # Tri-state: the explicit recycle_whserver=False opt-out is
-        # forwarded as --no-recycle-whserver on the broker launch (runas
-        # drops env, so the flag is the only way the negative arm reaches
-        # the broker) -- the default RescueOnly would attempt the exit-18
+        # forwarded as --no-recycle-whserver on the broker launch (the
+        # flag pins the negative arm on the command line) -- the default RescueOnly would attempt the exit-18
         # rescue below the floor instead of refusing.
         monkeypatch.setenv("TSDEV_WHSERVER_FREE_MB", "6000")
         monkeypatch.setenv("TSDEV_WHSERVER_ABORT_FREE_MB", "5000")
