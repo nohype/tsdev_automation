@@ -1,6 +1,8 @@
 # Plan B: TS10 compatibility / refactoring plan
 
 Goal: make the tool work against TradeStation 10.0 (v10.00.12.1507).
+This branch is TS10-EXCLUSIVE -- drop v9.5 dual support everywhere;
+no per-version dispatch, fallbacks, or fixtures for v9.5.
 All claims cite docs/evidence/ts10/*.md; probe scripts under
 docs/evidence/ts10/probes/.
 
@@ -26,10 +28,10 @@ docs/evidence/ts10/probes/.
 
 ### 1. Install root fallback (src/ts_install.cpp + tests)
 
-`Installing\RootDirectory` works. Fix only the fallbacks:
-`Versions\9.05.00` -> probe `Versions\10.00.00` (or enumerate `Versions\*`
-for newest); default `%ProgramFiles(x86)%\TradeStation 9.5` ->
-`TradeStation 10.0`. `--ts-path` unchanged.
+`Installing\RootDirectory` works. Fix the fallbacks (v10-only):
+`Versions\9.05.00` -> `Versions\10.00.00`; default
+`%ProgramFiles(x86)%\TradeStation 9.5` -> `TradeStation 10.0`.
+`--ts-path` unchanged.
 `tests/TestHelpers.psm1` `Find-TsInstallPath` hardcodes the same
 "TradeStation 9.5" default -- update alongside.
 Also `src/tsdev_automation/tsdev_ui.py:121` `start_tsdev()` defaults to
@@ -69,14 +71,13 @@ orphan-.ell verification -- retarget to the resolved workarea path.
 ### 2. Workarea path resolution (src/tsdev_lib.cpp:1576-1579, :3540-3559)
 
 Replace `m_tsRoot + "\\MyWork"` with a resolved workarea path:
-- Preferred: call orlib20's `GetWorkareaPath(buf, size)` export --
+- Resolution: call orlib20's `GetWorkareaPath(buf, size)` export --
   VERIFIED to return
   `C:\Users\freek\Documents\TradeStation 10.0\EasyLanguage\WorkArea`
   from a bare 32-bit process (no OrlibInit needed). Resolution must
   move after LoadLibraryW of orlib20 (init step 5 vs current step 3)
   or happen lazily.
-- Fallbacks: `<root>\MyWork` if it exists (v9.5 compat), else
-  `<Documents>\TradeStation 10.0\EasyLanguage\WorkArea`.
+- Fallback (v10-only): `<Documents>\TradeStation 10.0\EasyLanguage\WorkArea`.
 - Downstream unchanged: `m_myWorkBin = <wa>\Bin`,
   `m_wrkPath = <wa>\MWRKArea.wrk`,
   `resolveMyWorkDirFromBinPath` yields `<wa>` = WHouseEx DirName
@@ -86,21 +87,16 @@ Replace `m_tsRoot + "\\MyWork"` with a resolved workarea path:
 
 `_OrlibInit@8` -> `_OrlibInit@12`. TSDev.exe v10 calls
 `OrlibInit(NULL, 1, 0)` (disassembled call site 0x004A147F -- evidence).
-Mechanics:
-- `resolveExport` THROWS on a missing export (orlib_resolver.cpp:816-824)
-  -- "try @12 then @8" therefore needs a non-throwing probe (add a
-  `tryResolveExport`/optional-resolve helper) or a try/catch around the
-  probe. Enumerate all three name variants in order:
-  `_OrlibInit@12` (v10), `_OrlibInit@8` (v9.5), undecorated `OrlibInit`.
-- `OrlibInitFn` typedef (orlib_resolver.h:385) -- v10 param_1 is a
-  WIDE dir path (evidence: decompile shows wchar handling in
-  orlib20_surface.md), so the v10 typedef is
-  `(const wchar_t*, int, int)`. Keep the v9.5 `(const char*, int)`
-  typedef separately and dispatch on which export name resolved
-  (avoids both the type lie and any __stdcall arg-count mismatch).
+Mechanics (v10-only, no version dispatch):
+- Resolve `_OrlibInit@12` via the normal `resolveExport` path (throws
+  on missing = correct hard init failure on a v10-only build; no
+  non-throwing probe needed).
+- `OrlibInitFn` typedef (orlib_resolver.h:385) becomes the single v10
+  signature `(const wchar_t* workDirPath, int contextId, int mode)` --
+  param_1 is a WIDE dir path per the decompile (orlib20_surface.md).
 - The call-site wrapper sits behind the SEH wrappers at
   tsdev_lib.cpp:739-752 -- update the typedef + wrapper signature
-  together; call `OrlibInit(NULL, 1, 0)` on v10.
+  together; call `OrlibInit(NULL, 1, 0)`.
 
 ### 4. closeWarehouse replacement (orlib_resolver.cpp:801 + ALL call sites)
 
@@ -130,8 +126,10 @@ UI leaves orphans -- observed, ui_observation.md).
   v9.5: Ghidra -> tools/sigcodegen.py). Targets verified to exist:
   EndCompilingProcess @0x165780 same structure; thread-check INT3
   bytes still present (ord28 dispatch shows `75 01 CC`).
-- CMake globs signatures/*.json -- no build edit. VersionDescriptor
-  marks 10.00.12.1507 known once the manifest entry exists.
+- v10-EXCLUSIVE: delete `signatures/v9.50.01.3344.json` and its
+  manifest entry -- version_manifest.json carries only the v10 entry
+  below; VersionDescriptor marks only 10.00.12.1507 known.
+- CMake globs signatures/*.json -- no build edit.
 - v10 orlib20 manifest values (pre-computed, verified against the live
   binary): fileVersion/productVersion `10.00.12.1507`,
   peTimestamp `0x6AFB75E3`, fileSize `5036072`,
@@ -146,14 +144,12 @@ v10: kWhServerImageSize=345168, kWhServerTimeStamp=0x6AFB7211,
 kWhServerCheckSum=0x0005A141, kWhLockVa=0x00443A58,
 kWhActivityVa=0x00443A88 (byte-derived from the v10 lock callback;
 verify via Ghidra xref in impl -- evidence: com_surface.md).
-Refactor: the constants are `constexpr` consumed by
-whserver_recycle.cpp:610 and tsdev_cli.cpp:5700, and
-`whServerImageIsKnown()` returns a bare bool. Replace the flat
-constexprs with a version->constants table (v9.5 entry + v10 entry);
-`whServerImageIsKnown` gains a matched-version out-param (or returns
-the table index / an enum) so callers load the right kWhLockVa/
-kWhActivityVa pair. `tests/test_whserver_census.cpp:693-732` consumes
-the same API -- update it for both entries.
+Refactor (v10-only): the constants are `constexpr` consumed by
+whserver_recycle.cpp:610 and tsdev_cli.cpp:5700; `whServerImageIsKnown()`
+returns a bare bool. Simply REPLACE the v9.5 values with the v10 set --
+the file gate now pins to the v10 build only, no version table needed.
+`tests/test_whserver_census.cpp:693-732` consumes the same API --
+update the expected constants.
 
 ### 7. Support DLL list (src/tsdev_lib.cpp:278)
 
@@ -162,12 +158,12 @@ swap or append (preload is non-fatal, but keep the list honest).
 
 ### 8. Fixtures/tests
 
-- Add a v10 orlib20 fixture (tests/fixtures/) alongside the 9.5
-  baseline; sigtool unit tests run per-version.
+- Replace `tests/fixtures/orlib20_baseline.dll` (v9.5) with a v10
+  orlib20 fixture.
 - `tests/test_sigtool.ps1:41` hardcodes
   `signatures\v9.50.01.3344.json` (also version-string assertions at
-  :7, :37, :115, :226, :237) -- parameterize per fixture DLL version
-  so the suite runs against both baselines.
+  :7, :37, :115, :226, :237) -- retarget all to the v10 sigset and
+  `10.00.12.1507` strings.
 - Unknown-link harnesses hardcode executable v9.5 warehouse paths --
   retarget to the resolved workarea path:
   `tests/test_unknown_link_regression.ps1:534` (default

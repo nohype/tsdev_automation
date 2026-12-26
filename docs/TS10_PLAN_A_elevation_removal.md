@@ -27,8 +27,10 @@ elevation/UAC mechanism in this tool is dead weight. Remove it.
   checks/bypass paths; keep the broker itself (it amortizes orlib init
   and owns one WHServer m_nLock session, benefits unrelated to
   elevation).
-- `--update` elevation handling -- delete the runas path entirely
-  (open decision 2 below); update is non-TS.
+- `--update` elevation handling -- KEEP the runtime-elevation path for
+  update only (open decision 2 below, RESOLVED): request elevation at
+  update time via UAC when the self-replace target needs it. Update is
+  non-TS.
 - `src/vss_snapshot.cpp` -- enables SeBackupPrivilege/SeRestorePrivilege
   (:356-357) and calls `Win32_ShadowCopy -EnableAllPrivileges` (:566);
   reached via `src/cache_backup.cpp:213-228` when cache files are
@@ -39,13 +41,12 @@ elevation/UAC mechanism in this tool is dead weight. Remove it.
 
 ### Python (src/tsdev_automation/client.py, exceptions.py)
 
-- `self._is_elevated = _detect_elevation()` (:1452) -- delete the
-  attribute entirely, then delete `_detect_elevation` (700-758).
-  Remaining consumers of `_is_elevated`: :2042 (update branch --
-  becomes an unconditional same-user subprocess call; runas deleted
-  per open decision 2),
-  :2750 and :3039 (`self._is_elevated or self._use_serve` gates --
-  become `self._use_serve`), :2338 (inside `_serve_active`, below).
+- `self._is_elevated = _detect_elevation()` (:1452) + `_detect_elevation`
+  (700-758) -- keep ONLY for the update launch decision (open decision
+  2); its other consumers disappear: :2750 and :3039
+  (`self._is_elevated or self._use_serve` gates -- become
+  `self._use_serve`), :2338 (inside `_serve_active`, below). Narrow the
+  scope accordingly (e.g. compute it lazily inside the update path).
 - `ShellExecute`/`runas` launch (761-804) -- delete; launch the broker
   directly as the same user.
 - `_build_serve_parameters` (807-903) -- keep the parameters, drop
@@ -61,7 +62,8 @@ elevation/UAC mechanism in this tool is dead weight. Remove it.
   exceptions.py:173-202 -- delete; never raise it. Remove the
   re-export at `src/tsdev_automation/__init__.py:37,84` too or the
   package import breaks.
-- Update-runas block (1965-2245) -- delete entirely (open decision 2).
+- Update-runas block (1965-2245) -- KEEP (open decision 2 RESOLVED):
+  this is the one place UAC is still requested, at update runtime only.
 - `src/tsdev_automation/tsdev_ui.py:77-78` -- docstring claims the
   script must run elevated; correct it (v10 needs no elevation).
 - Docstrings/comments mentioning elevation, exit 11, runas -- update,
@@ -173,16 +175,14 @@ elevation/UAC mechanism in this tool is dead weight. Remove it.
    contribution for its whole lifetime. That is still the right shape
    for repeated Python-driven ops; no change to the broker contract
    beyond dropping elevation.
-2. `update` self-replaces the running binary, which may live in a
-   non-user-writable directory (e.g. installed under Program Files).
-   The task mandate is to remove ALL UAC/elevation handling, so the
-   runas launch is deleted unconditionally. Consequence: a self-update
-   into a non-writable install dir fails with a clear
-   permission-denied error telling the user to re-run the command
-   from an elevated shell or relocate the install -- NO prompt, NO
-   auto-elevation. (Alternative considered: keep runas gated on a
-   writability check. Rejected -- it preserves an elevation mechanism
-   the mandate says to remove; the user may override at sign-off.)
+2. `update` self-replaces the running binary -- RESOLVED BY USER:
+   keep runtime UAC elevation for the update path ONLY. The user must
+   never be required to START the program elevated, but the updater
+   may actively request elevation at runtime when the self-replace
+   target needs it (non-writable dir -> ShellExecute runas with a UAC
+   prompt; user-writable -> plain same-user launch). A declined prompt
+   fails the update with a clear error. Everything else -- process
+   start, direct CLI, serve broker, tests -- is elevation-free.
    `--update-result-file`/`TSDEV_UPDATE_URL` plumbing is unchanged.
 
 ## Validation

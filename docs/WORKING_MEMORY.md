@@ -33,11 +33,10 @@
 - Ghidra project `tsdev` now contains TS10 imports as `orlib20.dll.0` and
   `WHServer.exe.0` (the `.0` suffixes = the v10 binaries; the unsuffixed
   ones are the v9.5 imports). MCP connected on http://127.0.0.1:8089.
-- Both plans APPROVED after 5 adversarial review rounds (all blockers
-  resolved; cosmetic notes absorbed into the plans). Awaiting user
-  sign-off before any implementation. Notable recorded decision: Plan A
-  deletes update-runas unconditionally (non-writable self-update ->
-  permission error, no prompt); user may override at sign-off.
+- Both plans APPROVED after 5 adversarial review rounds, then updated
+  per user sign-off decisions: (1) update-runas is KEPT -- runtime UAC
+  on update only, never a startup requirement; (2) branch is
+  TS10-EXCLUSIVE -- no v9.5 dual support, fallbacks, or fixtures.
 
 ## Operational facts retained
 
