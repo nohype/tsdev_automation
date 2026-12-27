@@ -6089,8 +6089,11 @@ std::string recycleExitBoundaryEmit(RecycleBoundaryEmitParams& q) {
 // `ownSessionExists` is the design-Sec. 2 step-2 close-guard conditional -- R1
 // rule: every production call site passes FALSE, because an attached site
 // NEVER invokes the engine (see recycleSiteDefers below). The MyWork dir
-// resolves from the lib's discovered MyWork\Bin path; resolution failure
-// refuses attach_failed inside the engine (NEVER WHouseEx Create=1 on an
+// resolves from the lib's discovered MyWork\Bin path LAZILY inside
+// attachAndForceShutDown (post-census) -- the GetWorkareaPath resolution
+// attaches ~6 WHServer refs and must not run before the step-3 census
+// reads our own contribution as 0; resolution failure refuses
+// attach_failed inside the engine (NEVER WHouseEx Create=1 on an
 // unresolved path, Sec. 2 step 4).
 tsdev::RecycleResult runWhserverRecycleCli(TsDevLib* lib,
                                          bool ownSessionExists) {
@@ -6098,9 +6101,14 @@ tsdev::RecycleResult runWhserverRecycleCli(TsDevLib* lib,
     tsdev::dispatchSnapshot(marker);
 
     tsdev::WhRecycleSampler sampler;
-    tsdev::ComRecycleAttach attach(
-        tsdev::resolveMyWorkDirFromBinPath(
-            lib ? lib->getMyWorkBinPath() : nullptr));
+    // MyWork resolution must NOT go through getMyWorkBinPath(): its
+    // GetWorkareaPath export binds env[0] -- the env item ops share -- to
+    // the live server pre-ForceShutDown, leaving it corpse-bound after the
+    // kill (live-proven permanent "not found" blindness for the resumed
+    // worker). Resolve from Documents instead (no orlib attach).
+    tsdev::ComRecycleAttach attach([lib] {
+        return lib ? lib->getMyWorkDirPathNoAttach() : std::wstring();
+    });
 
     tsdev::RecycleParams rp;
     rp.dispatchInFlight  = marker.inFlight;

@@ -131,7 +131,39 @@ int fail(const char* msg, int code) {
 
 struct TestState {
     int exitCode = 0;
+    bool childMode = false;  // self-spawned `verify` child
 };
+
+// Fold a wide string to narrow for process args: ASCII preserved,
+// non-ASCII becomes '?' (never silently truncates wchar_t->char).
+std::string narrowFoldW(const std::wstring& w) {
+    std::string out;
+    out.reserve(w.size());
+    for (wchar_t wc : w)
+        out.push_back(wc <= 0x7F ? static_cast<char>(wc) : '?');
+    return out;
+}
+
+// Spawn `<this exe> verify` and wait for it. Returns the child's exit
+// code, or -1 on spawn failure.
+int spawnVerifyChild() {
+    wchar_t exePath[MAX_PATH] = {0};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::string cmd = "\"" + narrowFoldW(exePath) + "\" verify";
+    STARTUPINFOA si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+    PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));
+    std::fflush(stdout);
+    if (!CreateProcessA(nullptr, const_cast<char*>(cmd.c_str()),
+                        nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                        &si, &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD rc = 1;
+    GetExitCodeProcess(pi.hProcess, &rc);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return static_cast<int>(rc);
+}
 
 // ---------------------------------------------------------------------------
 // Main test logic (runs on a 64 MB-stack worker thread)
@@ -242,6 +274,10 @@ DWORD WINAPI runTest(LPVOID param) {
     std::fprintf(stdout, "    .ell before: %s (%s)\n",
                  ellBefore ? "EXISTS" : "NOT FOUND", ellPath.c_str());
 
+    // .xml path captured here too -- getXmlPath needs a live instance and
+    // Phase 8 checks the file AFTER `lib` is destroyed.
+    std::string xmlPath = lib->getXmlPath(ComponentType::Strategy, progId);
+
     // ================================================================
     // PHASE 4: Delete
     // ================================================================
@@ -299,31 +335,27 @@ DWORD WINAPI runTest(LPVOID param) {
     }
 
     // ================================================================
-    // PHASE 7: Verify -- Fresh FindExistPos returns <= 0
+    // PHASE 7: Verify -- Fresh FindExistPos returns <= 0 (child process)
     // ================================================================
-    std::fprintf(stdout, "\n--- Phase 7: Fresh FindExistPos ---\n");
-    try {
-        lib = new TsDevLib();
-    } catch (const std::exception& e) {
-        if (ec == 0) ec = fail(e.what(), 70);
-        return 0;
-    }
-    std::fprintf(stdout, "    Fresh TsDevLib constructed OK\n");
-
-    int finalCheck = lib->findExistPos(kTestName, ComponentType::Strategy);
-    std::fprintf(stdout, "    fresh findExistPos = %d\n", finalCheck);
-    if (finalCheck <= 0) {
-        std::fprintf(stdout,
-                     "    PASS: Entry gone (findExistPos <= 0)\n");
-    } else {
-        std::fprintf(stderr,
-                     "    FAIL: Entry still exists (ProgId=%d)\n",
-                     finalCheck);
-        if (ec == 0) ec = fail("entry still exists after delete", 80);
-        // Best-effort cleanup of the stale .ell
-        std::string p =
-            lib->getEllPath(ComponentType::Strategy, finalCheck);
-        cleanFile(p);
+    // On v10 a second in-process OrlibInit raises 0xC0000005 (orlib20 is
+    // single-init-per-process), so the fresh-instance check runs in a
+    // self-spawned child with a pristine orlib20 image.
+    std::fprintf(stdout,
+                 "\n--- Phase 7: Fresh FindExistPos (child process) ---\n");
+    {
+        int childRc = spawnVerifyChild();
+        if (childRc == 0) {
+            std::fprintf(stdout,
+                         "    PASS: Entry gone (findExistPos <= 0)\n");
+        } else {
+            std::fprintf(stderr,
+                         "    FAIL: verify child failed (rc=%d)\n",
+                         childRc);
+            if (ec == 0)
+                ec = fail(childRc < 0 ? "verify child spawn failed"
+                                      : "entry still exists after delete",
+                          childRc < 0 ? 70 : childRc);
+        }
     }
 
     // ================================================================
@@ -344,7 +376,6 @@ DWORD WINAPI runTest(LPVOID param) {
     // Also check the .xml (debug symbols) file. Standalone mode does not
     // always produce .xml, so "not found" is PASS and "found" is a
     // non-fatal warning (does not fail the test).
-    std::string xmlPath = lib->getXmlPath(ComponentType::Strategy, progId);
     bool xmlAfter = fileExists(xmlPath.c_str());
     if (!xmlAfter) {
         std::fprintf(stdout, "    PASS: .xml file not found (%s)\n",
@@ -356,11 +387,6 @@ DWORD WINAPI runTest(LPVOID param) {
                      xmlPath.c_str());
         cleanFile(xmlPath);
     }
-
-    // Destroy fresh TsDevLib
-    delete lib;
-    lib = nullptr;
-    std::fprintf(stdout, "    Fresh TsDevLib destroyed OK\n");
 
     // ================================================================
     // SUMMARY
@@ -383,6 +409,39 @@ DWORD WINAPI runTest(LPVOID param) {
 }
 
 // ---------------------------------------------------------------------------
+// Child-mode runner (`verify`): exactly ONE TsDevLib construction in this
+// process. Asserts the test item is gone (deletion persisted).
+// ---------------------------------------------------------------------------
+DWORD WINAPI runVerify(LPVOID param) {
+    TestState* st = static_cast<TestState*>(param);
+    TsDevLib* lib = nullptr;
+    try {
+        lib = new TsDevLib();
+    } catch (const std::exception& e) {
+        st->exitCode = fail(e.what(), 70);
+        return 0;
+    }
+    std::fprintf(stdout, "    Fresh TsDevLib constructed OK (child)\n");
+
+    int finalCheck = lib->findExistPos(kTestName, ComponentType::Strategy);
+    std::fprintf(stdout, "    fresh findExistPos = %d\n", finalCheck);
+    if (finalCheck > 0) {
+        std::fprintf(stderr,
+                     "    FAIL: Entry still exists (ProgId=%d)\n",
+                     finalCheck);
+        st->exitCode = fail("entry still exists after delete", 80);
+        std::string p =
+            lib->getEllPath(ComponentType::Strategy, finalCheck);
+        cleanFile(p);
+        delete lib;
+        return 0;
+    }
+
+    delete lib;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // SEH wrapper -- POD-only (no C++ objects with destructors) so __try is
 // legal. Catches any unhandled structured exception from runTest (e.g.,
 // access violation in the delete orchestrator, InitGlobalLookup, or
@@ -392,7 +451,11 @@ DWORD WINAPI runTest(LPVOID param) {
 DWORD WINAPI threadProc(LPVOID param) {
     TestState* st = static_cast<TestState*>(param);
     __try {
-        runTest(param);
+        if (st->childMode) {
+            runVerify(param);
+        } else {
+            runTest(param);
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         std::fprintf(stderr,
                      "\n[FATAL] Unhandled SEH exception 0x%08X\n",
@@ -404,8 +467,23 @@ DWORD WINAPI threadProc(LPVOID param) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+    TestState st;
+    // Child mode: `test_delete_diag verify` -- the Phase-7 fresh-instance
+    // check (single TsDevLib construction; v10 orlib20 is
+    // single-init-per-process).
+    if (argc >= 2 && std::strcmp(argv[1], "verify") == 0) {
+        st.childMode = true;
+        HANDLE hThread = CreateThread(nullptr, 64 * 1024 * 1024,
+                                      threadProc, &st, 0, nullptr);
+        if (!hThread) return 11;
+        WaitForSingleObject(hThread, INFINITE);
+        CloseHandle(hThread);
+        return st.exitCode;
+    }
+
     std::fprintf(stdout,
                  "=== test_delete_diag: DELETE flow diagnostic ===\n");
     std::fprintf(stdout, "Strategy name: %s\n", kTestName);
@@ -414,7 +492,6 @@ int main() {
     // The EasyLanguage compiler (invoked via the delete orchestrator) needs
     // far more than the default 1 MB stack, and the hidden EDIT control is
     // thread-affine so TsDevLib must live on this thread.
-    TestState st;
     HANDLE hThread = CreateThread(nullptr, 64 * 1024 * 1024,
                                   threadProc, &st, 0, nullptr);
     if (!hThread) {

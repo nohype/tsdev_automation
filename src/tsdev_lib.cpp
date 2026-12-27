@@ -1534,6 +1534,10 @@ static void restoreBytes(void* addr, const unsigned char* bytes, size_t len) {
 // Constructor / Destructor
 // ============================================================================
 
+// Defined near the workarea getters below; declared here for the ctor.
+static std::wstring workareaDirFromDocuments();
+static void seedBuiltinStoreIfEmpty(const std::wstring& workareaDir);
+
 TsDevLib::TsDevLib(const wchar_t* tsPathOverride)
     // The COM guard is constructed FIRST, in the member-initialization list,
     // so CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED) runs before any
@@ -1604,10 +1608,10 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
     }
 
     // 3. Derive the Program dir from the resolved root. The workarea paths
-    //    (m_myWorkBin / m_wrkPath) are resolved LATER, after orlib20 is
-    //    loaded -- v10 moved the TSDev library out of the install tree to
-    //    <Documents>\TradeStation 10.0\EasyLanguage\WorkArea, resolved via
-    //    the GetWorkareaPath export (see step 8b below).
+    //    (m_myWorkBin / m_wrkPath) are resolved LAZILY at first use -- v10
+    //    moved the TSDev library out of the install tree to <Documents>\
+    //    TradeStation 10.0\EasyLanguage\WorkArea, and the GetWorkareaPath
+    //    export that resolves it attaches to WHServer (see step 8b).
     m_tsProgramDir = m_tsRoot + L"\\Program";
 
     // 4. Point the loader at the TS Program directory so orlib20.dll and its
@@ -1696,56 +1700,20 @@ void TsDevLib::initAfterCom(const wchar_t* tsPathOverride) {
     m_ord70 = reinterpret_cast<Ordinal70Fn>(m_resolver->resolveExportByOrdinal(70));
     m_linkerRaw = (void*)m_resolver->resolveExportByOrdinal(85);
 
-    // 8b. Resolve the v10 workarea path. The TSDev library moved out of the
-    //     install tree in v10: <Documents>\TradeStation 10.0\EasyLanguage\
-    //     WorkArea (Bin\ + *.wrk; docs/evidence/ts10/install_and_paths.md).
-    //     orlib20's named export GetWorkareaPath is verified callable
-    //     pre-OrlibInit from a bare process (probes/WaPath.cs) and returns
-    //     the configured path as ANSI text. Fallback: the conventional
-    //     Documents path (FOLDERID_Documents).
-    {
-        std::wstring workarea;
-        try {
-            GetWorkareaPathFn waFn = reinterpret_cast<GetWorkareaPathFn>(
-                m_resolver->resolveExport("GetWorkareaPath"));
-            char buf[MAX_PATH * 2] = {0};
-            TSDEV_DIAG_LOG("init.GetWorkareaPath.enter", "bufsize=%d",
-                           static_cast<int>(sizeof(buf)));
-            if (callGetWorkareaPath(waFn, buf, static_cast<int>(sizeof(buf)))
-                    && buf[0] != '\0') {
-                int wlen = MultiByteToWideChar(CP_ACP, 0, buf, -1,
-                                               nullptr, 0);
-                if (wlen > 1) {
-                    std::wstring w(static_cast<size_t>(wlen - 1), L'\0');
-                    MultiByteToWideChar(CP_ACP, 0, buf, -1, &w[0], wlen - 1);
-                    workarea = w;
-                }
-            }
-            TSDEV_DIAG_LOG("init.GetWorkareaPath.leave", "buf='%s'", buf);
-        } catch (const OrlibResolverError&) {
-            TSDEV_DIAG_LOG("init.GetWorkareaPath.leave", "ok=0 resolve");
-        }
-        if (workarea.empty()) {
-            PWSTR docs = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0,
-                                               nullptr, &docs))) {
-                workarea = std::wstring(docs) +
-                    L"\\TradeStation 10.0\\EasyLanguage\\WorkArea";
-                CoTaskMemFree(docs);
-            }
-        }
-        if (workarea.empty()) {
-            throw std::runtime_error(
-                "tsdev: could not resolve the TS 10.0 workarea path "
-                "(GetWorkareaPath export failed and FOLDERID_Documents "
-                "is unavailable)");
-        }
-        while (!workarea.empty() && workarea.back() == L'\\') {
-            workarea.pop_back();
-        }
-        m_myWorkBin = toNarrow(workarea + L"\\Bin");
-        m_wrkPath   = toNarrow(workarea + L"\\MWRKArea.wrk");
-    }
+    // 8b. Workarea path resolution is LAZY (v10). The TSDev library moved out
+    //     of the install tree in v10: <Documents>\TradeStation 10.0\
+    //     EasyLanguage\WorkArea (Bin\ + *.wrk; docs/evidence/ts10/
+    //     install_and_paths.md). Resolution goes through orlib20's
+    //     GetWorkareaPath export -- which ATTACHES this process to WHServer
+    //     (~6 m_nLock refs, live-measured) -- so it must NOT run here: the
+    //     recycle engine's never-attached-site census requires our own
+    //     contribution to be 0 until the first warehouse dispatch. See
+    //     ensureWorkareaResolved().
+    //     One eager piece stays here: if the workarea's MBIFuncs.wrk is an
+    //     unpopulated stub, seed it from the ProgramData profile template
+    //     (orlib InstallTransferBIFuncs semantics) -- built-in EL functions
+    //     cannot compile against an empty store. Pure Win32, no attach.
+    seedBuiltinStoreIfEmpty(workareaDirFromDocuments());
 
     // 9. Resolve the signature-based internal functions via resolver
     //    (replaces old base-address + RVA arithmetic).
@@ -2009,7 +1977,9 @@ TsDevLib::~TsDevLib() {
         // throw; for a site where applyPatch threw after the RVA was cached,
         // writing the original byte back is a harmless no-op (the patch was
         // never written).
-        for (int i = 0; i < 11; i++) {
+        for (size_t i = 0;
+             i < sizeof(m_threadCheckRvas) / sizeof(m_threadCheckRvas[0]);
+             i++) {
             if (m_threadCheckRvas[i] != 0) {
                 restoreBytes(reinterpret_cast<void*>(base + m_threadCheckRvas[i]),
                              &m_threadCheckOriginalBytes[i], 1);
@@ -2440,6 +2410,7 @@ bool TsDevLib::listItems(ComponentType type,
     // COM provider binds the proven activation chain (KB Sec. 17) on THIS
     // thread -- the owning STA the COM apartment guard initialized (see the
     // same-thread contract in tsdev_lib.h).
+    ensureWorkareaResolved();
     const std::wstring myWorkDir =
         resolveMyWorkDirFromBinPath(m_myWorkBin.c_str());
     if (myWorkDir.empty()) {
@@ -3637,7 +3608,161 @@ bool TsDevLib::xmlFileExists(ComponentType type, int progId) {
     return (attr != INVALID_FILE_ATTRIBUTES);
 }
 
+// Pure-Win32 derivation of the v10 workarea root
+// (<Documents>\TradeStation 10.0\EasyLanguage\WorkArea). Touches no orlib
+// state -- safe to call where an orlib attach would be harmful (the
+// recycle engine's MyWork resolver).
+static std::wstring workareaDirFromDocuments() {
+    PWSTR docs = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs))) {
+        return L"";
+    }
+    std::wstring w(docs);
+    CoTaskMemFree(docs);
+    return w + L"\\TradeStation 10.0\\EasyLanguage\\WorkArea";
+}
+
+// The MyWork dir the recycle engine's attach resolver needs, resolved
+// WITHOUT calling GetWorkareaPath. That export binds the process-global
+// default env (env[0] -- the same env item ops use) to WHServer at call
+// time; calling it pre-ForceShutDown leaves that env corpse-bound after
+// the kill, which live-proven makes every later lookup in this process
+// silently "not found".
+std::wstring TsDevLib::getMyWorkDirPathNoAttach() const {
+    std::wstring w = workareaDirFromDocuments();
+    while (!w.empty() && w.back() == L'\\') w.pop_back();
+    return w;
+}
+
+// Built-in EL functions (Average/AverageFC/MACD/...) are served to the
+// compiler out of <workarea>\MBIFuncs.wrk -- a second warehouse file
+// WHServer merges into env[0] (the compiler's CheckStandardFunc queries
+// it with selector 4). A profile that was never seeded carries a ~32KB
+// empty stub and EVERY builtin then fails compile as "unknown
+// identifier" (in tsdev_cli and TSDev.exe alike). orlib's own
+// InstallTransferBIFuncs export performs the seed as
+// CopyFile(template -> <workarea>\MBIFuncs.wrk); this replicates that
+// exact mechanism with pure Win32 calls -- no env bind -- and runs
+// before the first attach so our session cannot hold the file open.
+// An MBIFuncs.wrk carrying the shipped built-in function records is ~19MB;
+// an unpopulated stub is ~32KB. 1MB separates the two by ~600x.
+static const unsigned __int64 kMinPopulatedMBIFuncsSize = 1ull << 20;
+
+static void seedBuiltinStoreIfEmpty(const std::wstring& workareaDir) {
+    if (workareaDir.empty()) return;
+    // A nonexistent workarea dir is a normal state (profile not yet
+    // created) -- nothing to seed into, no warning.
+    if (GetFileAttributesW(workareaDir.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    std::wstring dst = workareaDir + L"\\MBIFuncs.wrk";
+    WIN32_FILE_ATTRIBUTE_DATA dstInfo;
+    unsigned __int64 dstSize = 0;
+    bool dstExists = GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard,
+                                          &dstInfo) != FALSE;
+    if (dstExists) {
+        dstSize = (static_cast<unsigned __int64>(dstInfo.nFileSizeHigh) << 32)
+                  | dstInfo.nFileSizeLow;
+        if (dstSize >= kMinPopulatedMBIFuncsSize) return;  // populated -- done
+    }
+    PWSTR progData = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr,
+                                    &progData))) {
+        return;
+    }
+    std::wstring src = std::wstring(progData)
+        + L"\\TradeStation Technologies\\TradeStation\\10.0\\Start\\Profiles"
+          L"\\Docs\\10.0\\EasyLanguage\\WorkArea\\MBIFuncs.wrk";
+    CoTaskMemFree(progData);
+    WIN32_FILE_ATTRIBUTE_DATA srcInfo;
+    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &srcInfo)) {
+        // A confirmed stub with no template to seed from: say so, or the
+        // "unknown identifier" compile failures that follow have no
+        // diagnostic pointing at MBIFuncs.wrk.
+        if (dstExists) {
+            tsdev_log_message(TsDevLogLevel::Warning,
+                "tsdev: MBIFuncs.wrk is an unpopulated stub and no profile "
+                "template was found -- built-in EasyLanguage functions will "
+                "not resolve at compile\n");
+        }
+        return;
+    }
+    unsigned __int64 srcSize =
+        (static_cast<unsigned __int64>(srcInfo.nFileSizeHigh) << 32)
+        | srcInfo.nFileSizeLow;
+    if (srcSize <= dstSize) return;  // template not richer -- nothing to gain
+    // Copy to a sibling temp then replace atomically: unlike
+    // InstallTransferBIFuncs' DeleteFile+CopyFile this can never leave the
+    // workarea with NO MBIFuncs.wrk when the destination is held open.
+    std::wstring tmp = dst + L".tmpseed";
+    DeleteFileW(tmp.c_str());
+    if (!CopyFileW(src.c_str(), tmp.c_str(), FALSE)) {
+        tsdev_log_message(TsDevLogLevel::Warning,
+            "tsdev: MBIFuncs.wrk is an unpopulated stub and the template "
+            "copy failed (err=%lu) -- built-in EasyLanguage functions will "
+            "not resolve at compile\n", GetLastError());
+        return;
+    }
+    if (MoveFileExW(tmp.c_str(), dst.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        tsdev_log_message(TsDevLogLevel::Info,
+            "tsdev: seeded built-in function store MBIFuncs.wrk from the "
+            "profile template (%llu bytes)\n", srcSize);
+    } else {
+        tsdev_log_message(TsDevLogLevel::Warning,
+            "tsdev: MBIFuncs.wrk is an unpopulated stub and replacing it "
+            "failed (err=%lu) -- built-in EasyLanguage functions will not "
+            "resolve at compile\n", GetLastError());
+        DeleteFileW(tmp.c_str());
+    }
+}
+
+// Lazily resolve the v10 workarea paths on first use (ctor step 8b keeps
+// the fields empty on purpose). The GetWorkareaPath export attaches ~6
+// refs to WHServer's m_nLock at call time (live-measured), so this must
+// only run inside an operation -- resolving at construction would attach
+// before the first dispatch and poison the recycle engine's
+// never-attached-site census (our own contribution must read 0).
+// Returns false with the fields left empty; the empty fields are the
+// unresolved signal the callers' existing guards refuse on.
+bool TsDevLib::ensureWorkareaResolved() const {
+    if (!m_myWorkBin.empty()) return true;
+    std::wstring workarea;
+    try {
+        GetWorkareaPathFn waFn = reinterpret_cast<GetWorkareaPathFn>(
+            m_resolver->resolveExport("GetWorkareaPath"));
+        char buf[MAX_PATH * 2] = {0};
+        TSDEV_DIAG_LOG("init.GetWorkareaPath.enter", "bufsize=%d",
+                       static_cast<int>(sizeof(buf)));
+        if (callGetWorkareaPath(waFn, buf, static_cast<int>(sizeof(buf)))
+                && buf[0] != '\0') {
+            int wlen = MultiByteToWideChar(CP_ACP, 0, buf, -1, nullptr, 0);
+            if (wlen > 1) {
+                std::wstring w(static_cast<size_t>(wlen - 1), L'\0');
+                MultiByteToWideChar(CP_ACP, 0, buf, -1, &w[0], wlen - 1);
+                workarea = w;
+            }
+        }
+        TSDEV_DIAG_LOG("init.GetWorkareaPath.leave", "buf='%s'", buf);
+    } catch (const OrlibResolverError&) {
+        TSDEV_DIAG_LOG("init.GetWorkareaPath.leave", "ok=0 resolve");
+    }
+    if (workarea.empty()) {
+        workarea = workareaDirFromDocuments();
+    }
+    if (workarea.empty()) return false;
+    while (!workarea.empty() && workarea.back() == L'\\') {
+        workarea.pop_back();
+    }
+    m_myWorkBin = toNarrow(workarea + L"\\Bin");
+    m_wrkPath   = toNarrow(workarea + L"\\MWRKArea.wrk");
+    return true;
+}
+
 std::string TsDevLib::getEllPath(ComponentType type, int progId) {
+    if (!ensureWorkareaResolved()) return "";  // refuse on unresolved: a
+                                             // root-relative "\elmodule_"
+                                             // path is never valid
     char buf[512];
     std::snprintf(buf, sizeof(buf), "%s\\elmodule_%d_%d.ell",
                   m_myWorkBin.c_str(), static_cast<int>(type), progId);
@@ -3645,6 +3770,7 @@ std::string TsDevLib::getEllPath(ComponentType type, int progId) {
 }
 
 std::string TsDevLib::getXmlPath(ComponentType type, int progId) {
+    if (!ensureWorkareaResolved()) return "";
     char buf[512];
     std::snprintf(buf, sizeof(buf), "%s\\elmodule_%d_%d.xml",
                   m_myWorkBin.c_str(), static_cast<int>(type), progId);
@@ -3652,10 +3778,12 @@ std::string TsDevLib::getXmlPath(ComponentType type, int progId) {
 }
 
 const char* TsDevLib::getMyWorkBinPath() const {
+    ensureWorkareaResolved();
     return m_myWorkBin.c_str();
 }
 
 const char* TsDevLib::getWrkPath() const {
+    ensureWorkareaResolved();
     return m_wrkPath.c_str();
 }
 
@@ -3663,6 +3791,12 @@ bool TsDevLib::deleteEntry(ComponentType type, const std::string& name,
                            bool flush, std::string* diskCleanupErrorOut) {
     int category = getCategory(type);
     int expandedWhType = static_cast<int>(type);
+    if (!ensureWorkareaResolved()) {
+        tsdev_log_message(TsDevLogLevel::Warning,
+                          "tsdev: deleteEntry: %s\n", "workarea_unresolved");
+        return false;  // without the workarea dir the .ell/.xml cleanup
+                       // paths cannot be built -- refuse rather than guess
+    }
 
     // ---- MWRKArea.wrk timestamp (before) ----
     std::string wrkPath = m_wrkPath;

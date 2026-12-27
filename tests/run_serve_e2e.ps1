@@ -66,7 +66,7 @@ try {
     # artifacts. -PytestArgs is split on spaces (no quoted-arg support --
     # same surface the old inner-script command line had).
     $proc = Start-Process -FilePath $uvPath `
-        -ArgumentList @('run', 'pytest', 'tests/test_serve_e2e.py') + ($PytestArgs -split ' ') `
+        -ArgumentList (@('run', 'pytest', 'tests/test_serve_e2e.py') + ($PytestArgs -split ' ')) `
         -WorkingDirectory $projectRoot `
         -RedirectStandardOutput $outputFile `
         -RedirectStandardError $stderrFile `

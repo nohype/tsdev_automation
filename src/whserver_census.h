@@ -54,24 +54,25 @@
 
 namespace tsdev {
 
-// Fixed WHServer VAs (32-bit, no ASLR -- PROVEN, KB Sec. 20 / design Sec. 3.2).
+// Fixed WHServer VAs (32-bit, no ASLR -- PROVEN, KB Sec. 20 / design Sec. 3.2,
+// re-derived for v10 in docs/evidence/ts10/com_surface.md).
 // m_nLock counts client-held COM objects; m_bActivity is the monitor's
 // self-reap flag (corroborating only, never a pass/fail input).
-constexpr uintptr_t kWhLockVa     = 0x0043F8A8;
-constexpr uintptr_t kWhActivityVa = 0x0043F8D8;
+constexpr uintptr_t kWhLockVa     = 0x00443A58;
+constexpr uintptr_t kWhActivityVa = 0x00443A88;
 
 // Probed WHServer.exe build identity (SSOT). Every fixed VA above and
 // every hardcoded vtable offset/dispid in whserver_recycle.cpp was
-// measured on EXACTLY this build: 295,368 bytes, PE TimeDateStamp
-// 2018-11-30 17:10:16 UTC, version resource 9.50.01.3344 "EasyLanguage
-// Warehouse" (KB Sec. 17/Sec. 20). A TradeStation update that relayouts WHServer
-// makes all of them wrong while the VAs may still map -- the identity
+// measured on EXACTLY this build: 345,168 bytes, PE TimeDateStamp
+// 0x6AFB7211, version resource 10.00.12.1507 "EasyLanguage Warehouse"
+// (docs/evidence/ts10/com_surface.md). A TradeStation update that relayouts
+// WHServer makes all of them wrong while the VAs may still map -- the identity
 // gate below must refuse BEFORE any fixed-offset read/call trusts them.
 // Match = file size + PE TimeDateStamp + PE CheckSum of the on-disk
 // image (the CheckSum is the linker's whole-image checksum).
-constexpr ULONGLONG kWhServerImageSize = 295368;
-constexpr DWORD     kWhServerTimeStamp = 0x5C016EF8;
-constexpr DWORD     kWhServerCheckSum  = 0x00055BF2;
+constexpr ULONGLONG kWhServerImageSize = 345168;
+constexpr DWORD     kWhServerTimeStamp = 0x6AFB7211;
+constexpr DWORD     kWhServerCheckSum  = 0x0005A141;
 
 // File-level identity predicate: true ONLY when `imagePath` is the
 // probed WHServer.exe build above (size + PE TimeDateStamp + PE CheckSum

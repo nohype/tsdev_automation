@@ -333,12 +333,20 @@ public:
 class ComRecycleAttach : public IRecycleAttach {
 public:
     explicit ComRecycleAttach(const std::wstring& myWorkDir);
+    // Deferred-resolution variant: the resolver runs inside
+    // attachAndForceShutDown (POST-census), not at construction. TsDevLib's
+    // workarea resolution attaches ~6 refs to WHServer's m_nLock
+    // (GetWorkareaPath), so resolving it at construction would self-poison
+    // the step-3 census -- the engine's never-attached-site contract needs
+    // our own contribution to read 0 there.
+    explicit ComRecycleAttach(std::function<std::wstring()> myWorkDirResolver);
     ~ComRecycleAttach() override { release(); }
     RecycleAttachStatus attachAndForceShutDown(
         const std::vector<DWORD>& censusPids, std::string& detail) override;
     void release() override;
 private:
     std::wstring m_myWorkDir;
+    std::function<std::wstring()> m_workDirResolver;
     IUnknown*    m_fact   = nullptr;
     IUnknown*    m_ctl    = nullptr;
     IDispatch*   m_dctrl  = nullptr;

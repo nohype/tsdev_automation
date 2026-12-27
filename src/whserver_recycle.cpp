@@ -687,6 +687,12 @@ ComRecycleAttach::ComRecycleAttach(const std::wstring& myWorkDir)
     VariantInit(&m_vres);
 }
 
+ComRecycleAttach::ComRecycleAttach(
+    std::function<std::wstring()> myWorkDirResolver)
+    : m_workDirResolver(std::move(myWorkDirResolver)) {
+    VariantInit(&m_vres);
+}
+
 namespace {
 
 // HRESULTs consistent with the server having died between census-pass and
@@ -727,6 +733,13 @@ bool parseRecycleClsids(const wchar_t* ctlStr, const wchar_t* factoryStr,
 
 RecycleAttachStatus ComRecycleAttach::attachAndForceShutDown(
     const std::vector<DWORD>& censusPids, std::string& detail) {
+    // Deferred MyWork resolution (resolver-ctor variant): resolves HERE,
+    // post-census -- the resolution itself attaches to WHServer and must
+    // not run before the step-3 zero-client census reads this process's
+    // contribution as 0.
+    if (m_myWorkDir.empty() && m_workDirResolver) {
+        m_myWorkDir = m_workDirResolver();
+    }
     // Hard precondition (Sec. 2 step 4): NEVER invoke WHouseEx with Create=1
     // against an unresolved or guessed MyWork path -- Create=1 authorizes
     // the class to instantiate against it.

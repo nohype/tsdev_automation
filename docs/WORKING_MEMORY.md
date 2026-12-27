@@ -18,16 +18,62 @@
     (`--ts-path` sandboxes still use `<root>\Program\Cache`).
   - v9.5 sigset/manifest entry/baseline fixture deleted; baseline fixture
     is now a v10 orlib20 copy.
-- Not yet live-gated: `get-source`, batch ops, all supported types beyond
-  Indicator; serve E2E suite (`tests/run_serve_e2e.ps1`); WHServer
-  census/recycle constants pre-computed in Plan B Sec. 5-6 but
-  unexercised live.
+- Live-gated since: batch insert/modify/upsert/delete (manifest + stdin)
+  all clean; serve E2E 16/1 skip (`tests/run_serve_e2e.ps1`);
+  `get-source`, showme, tradingapp insert+delete all pass. All five
+  supported types now live-gated.
+- WHServer census + recycle engine LIVE-VERIFIED on v10 (uncommitted):
+  v10 census constants landed (`whserver_census.h`); +6-per-client lock
+  delta; census pass -> ForceShutDown -> whserver_recycled, foreign-client
+  latch -> vas_continue, attached-site defer -> exit 18 -> supervisor
+  resume -> in-process recycle -> continue -- all exercised live.
+- v10 orlib attach model (disasm-proven): orlib env objects are
+  per-path, process-global, cached forever in array 0x102483a8. Item ops
+  AND GetWorkareaPath share env[0] (both call env-getter(0)). An env
+  binds its COM session lazily on first use; a session bound to a
+  server that then dies is permanently blind (every lookup returns
+  "not found" -- no rebind path exists; closeWarehouse no-op).
+- Consequence: TWO orlib-call timing rules now enforced --
+  (1) workarea resolution is LAZY (ensureWorkareaResolved at first use)
+    because GetWorkareaPath's env-bind attaches ~6 refs that would poison
+    the never-attached census;
+  (2) the recycle engine's MyWork resolver must NEVER call
+    GetWorkareaPath: it runs inside attachAndForceShutDown
+    pre-ForceShutDown, so it corpse-bound env[0] to the server it was
+    about to kill -> deterministic blind session for every later op in
+    that process (the "resumed worker sees nothing" anomaly). Fixed:
+    resolver uses TsDevLib::getMyWorkDirPathNoAttach() (pure
+    FOLDERID_Documents derivation); 3-item defer repro now deletes 3/3.
 - v10 workarea resolution: `GetWorkareaPath` export (works bare) with
   `FOLDERID_Documents\TradeStation 10.0\EasyLanguage\WorkArea` fallback.
   WARNING: decoy `MyWork` dir at %LOCALAPPDATA%\...\10.0\MyWork is
   unrelated -- never resolve it.
+- Built-in EL functions (Average/AverageFC/MACD/ADX/...) resolve through
+  `WorkArea\MBIFuncs.wrk` (a second warehouse file WHServer merges into
+  env[0]; the compiler's CheckStandardFunc queries it with selector 4).
+  A never-seeded profile carries a ~32KB EMPTY stub -> every builtin =
+  "unknown identifier" at compile, in tsdev_cli AND TSDev.exe alike.
+  TsDevLib auto-seeds at ctor (seedBuiltinStoreIfEmpty): stub/missing
+  MBIFuncs.wrk + richer ProgramData template
+  `...\TradeStation\10.0\Start\Profiles\Docs\10.0\EasyLanguage\WorkArea\MBIFuncs.wrk`
+  -> DeleteFile+CopyFile, exactly orlib's InstallTransferBIFuncs
+  mechanism, pure Win32, pre-attach. Live-verified: 32KB stub -> auto-
+  seeded -> `x = Average(Close,14)` compiles. Stub backup at
+  tmp\MBIFuncs_stub_backup.wrk. NOTE: `exists`/`list` do NOT see builtin
+  records (different record family than the user name-index) --
+  `exists function Average` returns 0 even though Average compiles.
 - orlib20 v10 changes landed: `_OrlibInit@12` (NULL,1,0);
   `closeWarehouse()` is a no-op-true (export removed in v10).
+- v10 orlib20 is SINGLE-INIT-PER-PROCESS (clean-room probe-verified):
+  `OrlibInit -> OrlibExit -> OrlibInit` raises 0xC0000005 on the second
+  init even bare (OrlibExit destructs .data singletons OrlibInit never
+  reconstructs). Exactly ONE TsDevLib per process; multi-construction
+  unit-test cases self-spawn children (test_path_discovery,
+  test_finalization_lifecycle). Any future multi-instance design must
+  use one process per instance.
+- Destructor restores all 16 thread-check patch sites (the v10 apply
+  count; the v9.5-era 11-site restore bound silently leaked 5 patches
+  into second construction).
 - Ghidra project `tsdev`: v10 = `orlib20.dll.0` / `WHServer.exe.0`
   (`.0` suffix); unsuffixed = v9.5. MCP on http://127.0.0.1:8089.
 - Unverified comment debt: a few stale v9.5 FUN names remain in source

@@ -587,3 +587,46 @@ and all CLI input paths):
 6. Compiler error line/col positions reported after corruption are misleading:
    `readErrorsFromArray` maps compiler character offsets against the ORIGINAL
    plaintext (`m_lastSource`), not the corrupted text the compiler saw.
+
+## 27. v10 orlib20 process model: single-init, per-path envs, lazy COM bind (2026-12-27)
+
+Probe- and disassembly-proven on `orlib20.dll` 10.00.12.1507 (base
+0x10000000):
+
+1. **Single init per process.** `OrlibInit -> OrlibExit -> OrlibInit`
+   raises `0xC0000005` on the second init in a bare x86 probe with no
+   TsDevLib involvement. `_OrlibExit@0` (0x1a810) is real teardown: it
+   frees the global object at 0x102468c0 and runs destructors on the
+   `.data` singletons 0x10248184 / 0x102481a4 / 0x102481c4 via import
+   thunk 0x1020098c -- which `OrlibInit` never reconstructs. Consequence:
+   exactly ONE `TsDevLib` lifetime per process; unit tests needing a
+   second construction self-spawn a child process
+   (`tests/test_path_discovery.cpp`, `tests/test_finalization_lifecycle.cpp`).
+2. **Env objects are per-path, process-global, cached forever** (array at
+   0x102483a8, count 0x102483ac). The env-getter `0x1af830(0)` maps a NULL
+   path to the default-path global 0x1024959c, so `GetWorkareaPath`, all
+   item ops (`FindExistPos`, `CheckStandardFunc`, `CheckUserFunc`), and any
+   other env[0] consumer share ONE env.
+3. **An env binds its COM session lazily on first command and never
+   rebinds.** The bind is the WHouseEx COM activation (0x1d4f90, reached
+   via the single callback thunk 0x1d7e60); the session pointer lives at
+   `env+0xae`. If `env+0xae == 0` every name lookup (`0x1d48c0`, cmd 0x10
+   to WHServer) early-returns "not found" forever -- there is no retry.
+4. **A session bound to a server that then dies is permanently blind**:
+   every subsequent lookup silently reports "not found" for that process
+   lifetime. Corollary -- never run an env[0] op (incl. `GetWorkareaPath`)
+   before killing WHServer; the recycle engine's workarea resolver uses
+   pure `FOLDERID_Documents` derivation for exactly this reason.
+5. **`FindExistPos` not-found return is `-1` on v10** (the SEH-protected
+   wrapper only returns 0 when the call itself raised). The library-wide
+   contract is `> 0` = exists (ProgId), `<= 0` = absent.
+6. **Built-in EL functions live in `WorkArea\MBIFuncs.wrk`**, merged into
+   env[0] by WHServer and queried by `CheckStandardFunc` with selector 4
+   (vs selector 1 for user functions via `CheckUserFunc` -- both dispatch
+   cmd 9 through `env::0x1d35b0`). A never-seeded profile ships a ~32KB
+   empty stub -> all builtins compile as "unknown identifier". The
+   sanctioned seed is `InstallTransferBIFuncs` (0x178b80): `DeleteFile` +
+   `CopyFile(<src> -> <workarea>\MBIFuncs.wrk)`; `TsDevLib` performs the
+   same copy at ctor when the stub is under 1MB and the ProgramData
+   template is richer. Builtin records are NOT visible to `exists`/`list`
+   (different record family).

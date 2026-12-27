@@ -443,10 +443,26 @@ public:
     std::string getXmlPath(ComponentType type, int progId);
 
     // Return the discovered MyWork\Bin path (narrow, for .ell/.xml file paths).
+    // The returned pointer is borrowed: it is valid only until the next
+    // ensureWorkareaResolved() first-success reassigns the member (i.e.
+    // dereference it immediately, never cache it across other calls).
     const char* getMyWorkBinPath() const;
 
     // Return the discovered MWRKArea.wrk path (narrow, for debug logging / tests).
+    // Same borrowed-pointer contract as getMyWorkBinPath().
     const char* getWrkPath() const;
+
+    // The workarea root dir derived WITHOUT touching orlib (no env bind).
+    // The recycle engine's MyWork resolver must use this: GetWorkareaPath
+    // binds the process-global default env -- the same env item ops use --
+    // so calling it pre-ForceShutDown corpse-binds that env after the kill
+    // (live-proven: every later lookup silently reports "not found").
+    std::wstring getMyWorkDirPathNoAttach() const;
+
+    // The normalized TradeStation install root selected at init (registry
+    // auto-discovery or --ts-path override), e.g.
+    // C:\Program Files (x86)\TradeStation 10.0 -- no trailing separator.
+    const std::wstring& getTsInstallRoot() const { return m_tsRoot; }
 
     // M.4b.1: Warehouse-level reverse-dependent (Callers) enumeration
     // primitive. Drives the orlib20 warehouse worker-thread command protocol
@@ -527,8 +543,21 @@ private:
     // --- TS install path (TVS-B.7) ---
     std::wstring m_tsRoot;       // normalized install root, e.g. C:\...\TradeStation 10.0
     std::wstring m_tsProgramDir; // <root>\Program (wide, for SetDllDirectoryW)
-    std::string  m_myWorkBin;    // <workarea>\Bin (narrow, for .ell/.xml paths)
-    std::string  m_wrkPath;      // <workarea>\MWRKArea.wrk (narrow, for debug logging)
+    // Resolved LAZILY (v10): GetWorkareaPath attaches ~6 refs to WHServer's
+    // m_nLock at call time -- resolving at construction would attach before
+    // the first warehouse dispatch and break the recycle engine's
+    // never-attached-site precondition (own contribution must be 0).
+    // Callers must use ensureWorkareaResolved()/the getters; the fields stay
+    // empty until first use.
+    mutable std::string  m_myWorkBin;    // <workarea>\Bin (narrow, for .ell/.xml paths)
+    mutable std::string  m_wrkPath;      // <workarea>\MWRKArea.wrk (narrow, for debug logging)
+    // Lazily resolve m_myWorkBin/m_wrkPath via the GetWorkareaPath export
+    // (FOLDERID_Documents fallback). Attaches the process to WHServer on the
+    // orlib call -- safe only where a warehouse attach is imminent anyway.
+    // Returns false with fields left empty when resolution fails.
+    // UNSYNCHRONIZED by design: every caller must be on the owning STA
+    // thread (the watchdog/monitor threads never call into TsDevLib).
+    bool ensureWorkareaResolved() const;
 
     // --- Resolved orlib20 exports (all __stdcall, decorated) ---
     // v10: _OrlibInit@12 -- (const wchar_t* workDirPath, int contextId,

@@ -5,9 +5,12 @@
 //   1. Create a test entry (INSERT flow: createEntry + saveSource + verify)
 //   2. Verify it exists (findExistPos > 0)
 //   3. Delete it (deleteEntry)
-//   4. Verify it no longer exists (findExistPos <= 0)
+//   4. Verify it no longer exists (fresh-instance findExistPos <= 0, in a
+//      self-spawned child process: v10 orlib20 is single-init-per-process,
+//      so a second in-process OrlibInit raises 0xC0000005)
 //   5. Verify the .ell file is deleted
-//   6. Test deleting a nonexistent entry (should return false)
+//   6. Test deleting a nonexistent entry (should return false -- also in
+//      the child instance)
 //   7. Clean up any remaining test artifacts
 //
 // The test runs on a 64 MB-stack worker thread (the compiler and the
@@ -21,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <windows.h>
 
 using namespace tsdev;
 
@@ -51,10 +55,42 @@ int fail(const char* msg, int code) {
     return code;
 }
 
+// Fold a wide string to narrow for process args: ASCII preserved,
+// non-ASCII becomes '?' (never silently truncates wchar_t->char).
+std::string narrowFoldW(const std::wstring& w) {
+    std::string out;
+    out.reserve(w.size());
+    for (wchar_t wc : w)
+        out.push_back(wc <= 0x7F ? static_cast<char>(wc) : '?');
+    return out;
+}
+
+// Spawn `<this exe> verify` and wait for it. Returns the child's exit
+// code, or -1 on spawn failure.
+int spawnVerifyChild() {
+    wchar_t exePath[MAX_PATH] = {0};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::string cmd = "\"" + narrowFoldW(exePath) + "\" verify";
+    STARTUPINFOA si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+    PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));
+    std::fflush(stdout);
+    if (!CreateProcessA(nullptr, const_cast<char*>(cmd.c_str()),
+                        nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                        &si, &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD rc = 1;
+    GetExitCodeProcess(pi.hProcess, &rc);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return static_cast<int>(rc);
+}
+
 // Shared state between main and the worker thread.
 struct TestState {
     int progId   = 0;
     int exitCode = 0;
+    bool childMode = false;  // self-spawned `verify` child
 };
 
 // The full DELETE test flow, running on a large-stack worker thread. TsDevLib
@@ -183,11 +219,62 @@ DWORD WINAPI runTest(LPVOID param) {
     lib = nullptr;
     std::fprintf(stdout, "    TsDevLib destroyed\n");
 
-    // --- Step 7: Verify in a FRESH TsDevLib instance ---
-    // A fresh OrlibInit reloads the warehouse from disk. If the deletion was
-    // persisted, FindExistPos should return <= 0.
+    // --- Step 7: Verify in a FRESH TsDevLib instance (child process) ---
+    // A fresh OrlibInit reloads the warehouse state. If the deletion was
+    // persisted, FindExistPos returns <= 0. On v10 a second in-process
+    // OrlibInit raises 0xC0000005 (orlib20 is single-init-per-process), so
+    // the fresh-instance check runs in a self-spawned child which also
+    // covers the nonexistent-entry delete probe.
     std::fprintf(stdout,
-                 "\n[7] Fresh TsDevLib -- verify deletion persisted...\n");
+                 "\n[7] Fresh-instance verify (child process)...\n");
+    int childRc = spawnVerifyChild();
+    if (childRc != 0) {
+        st->exitCode = fail(childRc < 0 ? "verify child spawn failed"
+                                      : "verify child failed",
+                            childRc < 0 ? 65 : childRc);
+        return 0;
+    }
+    std::fprintf(stdout, "    >>> Entry GONE -- deletion persisted!\n");
+
+    // --- Step 8: Verify the .ell file is deleted ---
+    // The progId may differ after reload, but we check the original path.
+    std::fprintf(stdout, "\n[8] Verify .ell file deleted: %s\n",
+                 ellPath.c_str());
+    bool ellStillExists =
+        (GetFileAttributesA(ellPath.c_str()) != INVALID_FILE_ATTRIBUTES);
+    if (ellStillExists) {
+        std::fprintf(stderr, "    >>> .ell file still on disk!\n");
+        // Best-effort cleanup.
+        cleanFile(ellPath);
+        st->exitCode = fail(".ell file was not deleted from disk", 90);
+        return 0;
+    }
+    std::fprintf(stdout, "    >>> .ell file deleted (or never created)\n");
+    std::fprintf(stdout,
+                 "    >>> Nonexistent-entry delete correctly returned "
+                 "false (child)\n");
+
+    // --- SUCCESS ---
+    std::fprintf(stdout,
+                 "\nSUCCESS: DELETE flow validated end-to-end.\n"
+                 "  - Entry created, compiled, .ell persisted\n"
+                 "  - deleteEntry removed it from the warehouse\n"
+                 "  - Deletion persisted across OrlibExit/reload\n"
+                 "  - .ell file removed from disk\n"
+                 "  - Nonexistent entry correctly returns false\n");
+    st->exitCode = 0;
+
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Child-mode runner (`verify`): exactly ONE TsDevLib construction in this
+// process. Asserts the test item is gone (deletion persisted) and that
+// deleting a nonexistent entry returns false.
+// ---------------------------------------------------------------------------
+DWORD WINAPI runVerify(LPVOID param) {
+    TestState* st = static_cast<TestState*>(param);
+    TsDevLib* lib = nullptr;
     try {
         lib = new TsDevLib();
     } catch (const std::exception& e) {
@@ -204,34 +291,13 @@ DWORD WINAPI runTest(LPVOID param) {
                      "(ProgId=%d) -- deletion did NOT persist!\n",
                      finalCheck);
         st->exitCode = fail("deletion did not persist to disk", 80);
-        // Clean up the .ell file manually as best-effort.
         std::string p =
             lib->getEllPath(ComponentType::Strategy, finalCheck);
         cleanFile(p);
         delete lib;
         return 0;
     }
-    std::fprintf(stdout, "    >>> Entry GONE -- deletion persisted!\n");
 
-    // --- Step 8: Verify the .ell file is deleted ---
-    // The progId may differ after reload, but we check the original path.
-    std::fprintf(stdout, "\n[8] Verify .ell file deleted: %s\n",
-                 ellPath.c_str());
-    bool ellStillExists =
-        (GetFileAttributesA(ellPath.c_str()) != INVALID_FILE_ATTRIBUTES);
-    if (ellStillExists) {
-        std::fprintf(stderr, "    >>> .ell file still on disk!\n");
-        // Best-effort cleanup.
-        cleanFile(ellPath);
-        st->exitCode = fail(".ell file was not deleted from disk", 90);
-        delete lib;
-        return 0;
-    }
-    std::fprintf(stdout, "    >>> .ell file deleted (or never created)\n");
-
-    // --- Step 9: Test deleting a nonexistent entry ---
-    std::fprintf(stdout,
-                 "\n[9] deleteEntry on nonexistent entry...\n");
     bool delNonexistent = lib->deleteEntry(ComponentType::Strategy,
                                            "zzz_does_not_exist_12345");
     std::fprintf(stdout, "    deleteEntry(nonexistent) = %s (expected false)\n",
@@ -242,26 +308,46 @@ DWORD WINAPI runTest(LPVOID param) {
         delete lib;
         return 0;
     }
-    std::fprintf(stdout, "    >>> Correctly returned false for nonexistent\n");
-
-    // --- SUCCESS ---
-    std::fprintf(stdout,
-                 "\nSUCCESS: DELETE flow validated end-to-end.\n"
-                 "  - Entry created, compiled, .ell persisted\n"
-                 "  - deleteEntry removed it from the warehouse\n"
-                 "  - Deletion persisted across OrlibExit/reload\n"
-                 "  - .ell file removed from disk\n"
-                 "  - Nonexistent entry correctly returns false\n");
-    st->exitCode = 0;
 
     delete lib;
     return 0;
 }
 
+// SEH wrapper -- POD-only so __try is legal (matches
+// test_finalization_lifecycle.cpp).
+DWORD WINAPI threadProc(LPVOID param) {
+    TestState* st = static_cast<TestState*>(param);
+    __try {
+        if (st->childMode) {
+            runVerify(param);
+        } else {
+            runTest(param);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::fprintf(stderr,
+                     "\n[FATAL] Unhandled SEH exception 0x%08X\n",
+                     GetExceptionCode());
+        st->exitCode = 99;
+    }
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+    TestState st;
+    if (argc >= 2 && std::strcmp(argv[1], "verify") == 0) {
+        st.childMode = true;
+        HANDLE hThread = CreateThread(nullptr, 64 * 1024 * 1024,
+                                      threadProc, &st, 0, nullptr);
+        if (!hThread) return 11;
+        WaitForSingleObject(hThread, INFINITE);
+        CloseHandle(hThread);
+        return st.exitCode;
+    }
+
     std::fprintf(stdout, "=== test_delete: DELETE flow end-to-end ===\n");
     std::fprintf(stdout, "Strategy name: %s\n", kTestName);
 
@@ -269,9 +355,8 @@ int main() {
     // EasyLanguage compiler needs far more than the default 1 MB, and the
     // hidden EDIT control is thread-affine so TsDevLib must live on this
     // thread.
-    TestState st;
     HANDLE hThread = CreateThread(nullptr, 64 * 1024 * 1024,
-                                  runTest, &st, 0, nullptr);
+                                  threadProc, &st, 0, nullptr);
     if (!hThread) {
         std::fprintf(stderr, "FATAL: CreateThread failed: %lu\n",
                      GetLastError());
